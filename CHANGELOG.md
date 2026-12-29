@@ -1,5 +1,10 @@
 # Changes
 
+## 0.2.2
+
+- Finds the folders of Immich and Nextcloud on the server, and the database command of Nextcloud
+- Warns before the backup when the user cannot read a folder
+
 ## 0.2.1
 
 - You choose the password of the app on the first visit, and can change it later

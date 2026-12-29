@@ -6,6 +6,7 @@ Node 22 and restic, with no packages from npm and no build step.
 |---|---|
 | `src/server.js` | Web server, sign-in, schedule, job queue, alerts |
 | `src/engine.js` | SSH and restic: backup, browse, restore, passwords |
+| `src/finder.js` | Finds the folders of Immich and Nextcloud on a server |
 | `src/api.js` | Keys, HTTP API, OpenAPI description and MCP, from one list of actions |
 | `src/telegram.js` | Connecting the bot, sending and retrying |
 | `src/schedule.js` | When a backup is due, in the time zone of the person |

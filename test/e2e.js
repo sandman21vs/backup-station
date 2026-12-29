@@ -35,6 +35,41 @@ const {fs, crypto, ok, sleep, call, state, plan, done, again, finish} = require(
 	ok('lists folders', (await call('POST', '/api/folders', {serverId: server, path: root})).body.folders?.join() === 'backups,encoded-video,library,profile,thumbs,upload');
 	ok('folder name cannot run commands', (await call('POST', '/api/folders', {serverId: server, path: "/srv/'; touch /srv/pwned; '"})).status === 422 && !fs.existsSync('/srv/pwned'));
 
+	// Finding the programs
+	const find = async (kind) => (await call('POST', '/api/find', {serverId: server, kind})).body.found;
+	const byShape = await find('immich');
+	ok('finds Immich without Docker, by its folders', byShape.length === 1 && byShape[0].paths.join() === root && byShape[0].skip.join() === `${root}/thumbs,${root}/encoded-video` && !byShape[0].closed.length, byShape);
+	ok('says when a program is not there', (await find('nextcloud')).length === 0);
+	ok('looks only for programs it knows', (await call('POST', '/api/find', {serverId: server, kind: 'x; id'})).status === 400);
+	fs.mkdirSync('/srv/cloud/data', {recursive: true});
+	fs.mkdirSync('/srv/html/config', {recursive: true});
+	fs.chmodSync('/srv/cloud/data', 0o700);
+	const bind = (Source, Destination) => ({Type: 'bind', Source, Destination});
+	const pretend = (list) => {
+		const lines = list.map(([name, image, project, mounts]) => [`/${name}`, image, project, mounts].map((v) => JSON.stringify(v)).join('\t'));
+		fs.writeFileSync('/ctl/docker', `#!/bin/sh\n[ "$1" = ps ] && { echo abc; exit; }\ncat <<'END'\n${lines.join('\n')}\nEND\n`);
+	};
+	pretend([
+		['immich_server', 'ghcr.io/immich-app/immich-server:v4', 'immich', [bind(root, '/data'), bind('/mnt/old photos', '/mnt/old'), bind('/etc/localtime', '/etc/localtime')]],
+		['nc-cron', 'my-nextcloud:apache', 'nc', [bind('/srv/html', '/var/www/html'), bind('/srv/cloud/data', '/var/www/html/data')]],
+		['nc-app', 'my-nextcloud:apache', 'nc', [bind('/srv/html', '/var/www/html'), bind('/srv/cloud/data', '/var/www/html/data')]],
+		['nc-push', 'my-nextcloud:apache', 'nc', [bind('/srv/html', '/var/www/html')]],
+		['nc-db', 'mariadb:11', 'nc', [bind('/srv/db', '/var/lib/mysql')]],
+		['other-db', 'postgres:16', 'other', []],
+	]);
+	await sleep(1500);
+	const viaDocker = await find('immich');
+	ok('finds Immich through Docker, and mentions photos kept elsewhere', viaDocker.length === 1 && viaDocker[0].paths.join() === root && viaDocker[0].also.join() === '/mnt/old photos', viaDocker);
+	const cloud = await find('nextcloud');
+	ok('finds Nextcloud once, with data and config', cloud.length === 1 && cloud[0].paths.join() === '/srv/cloud/data,/srv/html/config', cloud);
+	ok('suggests the right database command, without its password', /^docker exec nc-db sh -c /.test(cloud[0]?.dump) && cloud[0].dump.includes('$MYSQL_ROOT_PASSWORD'), cloud);
+	ok('warns about a folder it cannot read', cloud[0]?.closed.join() === '/srv/cloud/data', cloud);
+	pretend([['nc $(touch /srv/pwned)', 'nextcloud', '', [bind("/srv/x'; touch /srv/pwned; '", '/var/www/html')]], ['nextcloud-db;id', 'mysql:8', '', []]]);
+	await sleep(1500);
+	const nasty = await find('nextcloud');
+	ok('strange names cannot run commands', !fs.existsSync('/srv/pwned') && nasty.length === 1 && nasty[0].dump === '' && nasty[0].closed.length === 2, nasty);
+	fs.rmSync('/ctl/docker');
+
 	// First backup, encrypted
 	const schedule = {every: 'week', weekday: 0, hour: 4, minute: 0, tz: 'Europe/Zurich'};
 	const base = {kind: 'immich', source: {type: 'server', serverId: server}, destination: {type: 'umbrel'}, excludes: [], schedule, keep: 'all', runNow: true};

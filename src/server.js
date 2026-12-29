@@ -6,6 +6,7 @@ const http = require('http');
 const path = require('path');
 const api = require('./api');
 const engine = require('./engine');
+const finder = require('./finder');
 const {lastSlot, nextSlot} = require('./schedule');
 const telegram = require('./telegram');
 const validate = require('./validate');
@@ -300,6 +301,7 @@ const routes = [
 		await save();
 		return {ok: true};
 	}],
+	['POST', /^\/api\/find$/, async ({body}) => ({found: await finder.find(serverOf(body.serverId), validate.program(body.kind))})],
 	['POST', /^\/api\/folders$/, async ({body}) => ({folders: await engine.folders(body.serverId ? serverOf(body.serverId) : null, validate.absolute(body.path))})],
 	['POST', /^\/api\/plans$/, async ({body}) => {
 		const fields = validate.plan(body, state.servers);

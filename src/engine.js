@@ -92,6 +92,8 @@ async function remote(server, script, options = {}) {
 	return result;
 }
 
+exports.remote = remote;
+
 exports.scan = async ({host, port}) => {
 	for (const type of ['ed25519', 'ecdsa', 'rsa']) {
 		const {out} = await run('ssh-keyscan', ['-T', '8', '-p', String(port), '-t', type, host], {timeout: 12000});

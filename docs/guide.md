@@ -58,9 +58,13 @@ no internet, it cannot warn you.
 **What to protect.** *Immich* and *Nextcloud* fill in good settings. *This device* copies files from here to a server;
 on Umbrel, first share the folder with the app in its settings. *Other folders* takes anything.
 
-- **Immich:** choose the folder set as `UPLOAD_LOCATION`. Thumbnails and converted videos are skipped, because Immich can
+The app looks for Immich and Nextcloud on the server and fills in their folders. It asks Docker first, if the user may use it,
+and otherwise looks for folders with their shape in the usual places. Check what it found before you go on. It warns you about
+folders the user cannot read.
+
+- **Immich:** the folder set as `UPLOAD_LOCATION`. Thumbnails and converted videos are skipped, because Immich can
   make them again. The database is included through the copy that Immich makes every night.
-- **Nextcloud:** choose the data and config folders, and check the database command. Copying the files of a running
+- **Nextcloud:** the data and config folders. Check the database command. Copying the files of a running
   database can give a broken copy, so the command writes a proper one first.
 
 **When.** Every day or every week. If this device was off at that time, the backup runs when it is back.

@@ -340,6 +340,7 @@ function edit() {
 	const now = h('input', {type: 'checkbox', checked: true});
 	const error = h('p.error', {role: 'alert'});
 	const hint = h('p.muted');
+	const finding = h('div', {role: 'status'});
 	const skipNote = h('p.muted.small');
 	const secretBox = h('div', {}, field('Backup password', password, 'Without this password nobody can open the backups, not even you. Keep a copy outside this device and outside the server.'), h('label.choice', {}, saved, h('span', {}, 'I saved this password in a safe place')));
 	const openBox = h('div.notice', {hidden: true}, h('p', {}, h('b', {}, 'Anyone who gets the disk can read these backups.')), h('p.small', {}, 'Encryption costs almost nothing in speed. Turn it off only if you have a reason. This cannot be changed later.'));
@@ -387,6 +388,33 @@ function edit() {
 			if (!touched) name.value = k.name;
 		}
 		drawFolders();
+		look();
+	};
+	// Fills in the folders by itself. An answer that comes late, or after the person chose a folder, is not used.
+	let search = 0;
+	const use = (one) => {
+		paths = [...one.paths];
+		excludes.value = one.skip.join('\n');
+		if (one.dump) {
+			dump.value = one.dump;
+			dumpField.open = true;
+		}
+		drawFolders();
+		const list = (items) => items.map((p) => h('code', {}, p)).flatMap((c, i) => (i ? [', ', c] : [c]));
+		finding.replaceChildren(h('p.good', {}, `Found ${KINDS[kind].title} on this server. Check that these are the right folders.`),
+			one.closed.length ? h('p.bad', {}, `The user ${data.servers.find((s) => s.id === servers.value).user} cannot read everything in `, ...list(one.closed), '. Give it permission on the server first, or files will be missing.') : '',
+			one.also.length ? h('p.warn', {}, `${KINDS[kind].title} also uses `, ...list(one.also), '. If your own files are there, add it too.') : '');
+	};
+	const look = async () => {
+		const mine = ++search;
+		finding.replaceChildren();
+		if (old || !servers.value || !['immich', 'nextcloud'].includes(kind)) return;
+		finding.replaceChildren(h('p.muted', {}, `Looking for ${KINDS[kind].title} on this server…`));
+		const {found} = await api('POST', '/api/find', {serverId: servers.value, kind}).catch(() => ({found: []}));
+		if (mine !== search) return;
+		if (paths.length || !found.length) return finding.replaceChildren(paths.length ? '' : h('p.muted', {}, `${KINDS[kind].title} was not found by itself. Choose the folders below.`));
+		if (found.length === 1) return use(found[0]);
+		finding.replaceChildren(h('p', {}, h('b', {}, 'More than one was found. Which one?')), ...found.map((one) => h('p', {}, h('button', {type: 'button', onclick: () => use(one)}, one.paths.join(' and ')))));
 	};
 	const addFolder = action(error, async () => {
 		const chosen = await pickFolder(kind === 'umbrel' ? null : servers.value, '/');
@@ -400,7 +428,7 @@ function edit() {
 	const dayField = field('Day', weekday);
 	const showDay = () => (dayField.hidden = every.value === 'day');
 	every.addEventListener('change', showDay);
-	servers.addEventListener('change', () => ((paths = []), drawFolders()));
+	servers.addEventListener('change', () => setKind(kind));
 
 	const submit = action(error, async () => {
 		const secret = !old && document.querySelector('[name=encryption]:checked').value === 'yes';
@@ -422,7 +450,7 @@ function edit() {
 		h('div', {}, h('h1', {}, old ? old.name : view.step ? 'Create your first backup' : 'New backup')),
 		h('form', {onsubmit: submit},
 			h('section.part', {}, !old && h('fieldset', {}, h('legend', {}, 'What do you want to protect?'), kinds.map((k) => choice('kind', k, KINDS[k].title, KINDS[k].text, k === kind, () => setKind(k)))), serverField, targetField,
-				h('h3', {}, 'Folders'), hint, folders, h('p', {}, h('button', {type: 'button', onclick: addFolder}, 'Add folder')), skipNote,
+				h('h3', {}, 'Folders'), hint, finding, folders, h('p', {}, h('button', {type: 'button', onclick: addFolder}, 'Add folder')), skipNote,
 				h('details', {}, h('summary', {}, 'Folders to skip'), field('Skip these', excludes, 'Full paths, or names such as *.tmp.')), dumpField),
 			h('section.part', {}, h('fieldset', {}, h('legend', {}, 'When'), h('div.grid', {}, field('How often', every), dayField, field('Time', time)), h('p.muted.small', {}, `Time zone: ${old?.schedule.tz ?? TZ}. If a backup is missed, it runs as soon as possible.`)), field('Backups to keep', keep, 'A file that did not change takes no extra space.')),
 			!old && h('section.part', {}, h('fieldset', {}, h('legend', {}, 'Encryption'), encrypted('yes', 'Encrypt the backups', 'Recommended', true), encrypted('no', 'Do not encrypt', 'Anyone with access to the disk can read them', false)), secretBox, openBox, placeBox),

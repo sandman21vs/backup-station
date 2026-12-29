@@ -1,6 +1,6 @@
 {
 	"name": "backup-station",
-	"version": "0.2.1",
+	"version": "0.2.2",
 	"license": "GPL-3.0-or-later",
 	"description": "Encrypted, versioned backups of your servers, with a simple web page",
 	"private": true,

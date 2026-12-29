@@ -77,6 +77,11 @@ exports.plan = (body, servers) => {
 	return {name: text(body.name, 'Name', 60), kind: ['immich', 'nextcloud', 'umbrel', 'custom'].includes(body.kind) ? body.kind : 'custom', source, destination, paths, excludes, dump, schedule, keep: body.keep};
 };
 
+exports.program = (value) => {
+	if (!['immich', 'nextcloud'].includes(value)) fail('This program cannot be found by itself.');
+	return value;
+};
+
 exports.keepPassword = (value) => {
 	if (!['device', 'memory', 'server'].includes(value)) fail('Choose where to keep the password.');
 	return value;

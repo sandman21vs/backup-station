@@ -29,7 +29,7 @@ None of this protects against someone who controls the device while it is runnin
 They can do on your servers whatever the user of the app can do there. So:
 
 - Use a user made for this, that can only read the files. Not an administrator, and not in the `docker` group, which has the
-  same power.
+  same power. The app then cannot ask Docker where a program keeps its files, and looks for the folders instead.
 - The key can only be used to run commands and for the tunnel of the backup. It has no terminal and no agent forwarding.
 
 ## If someone breaks into a server

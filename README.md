@@ -7,7 +7,7 @@ Encrypted, versioned backups of your servers, with a web page that anyone in the
 - **Get one photo back, or everything.** Choose a day, open the folders, download a file or a zip.
 - **Encrypted by default**, and you choose where the password lives: on the device, only in memory, or on another server.
 - **Telegram messages** when a backup is ready, fails, or a server goes away. Optional, and set up in a minute.
-- **Ready-made choices** for Immich, Nextcloud and the files on the device itself, or any folder.
+- **Finds Immich and Nextcloud by itself** on your server, and also copies any other folder or the files on the device.
 - **An API and an MCP server**, so your own programs and AI assistants can follow your backups.
 - **No lock-in.** The backups are standard [restic](https://restic.net) repositories. You can open them without this app.
 
@@ -34,7 +34,7 @@ right away: the first visit chooses the password.
 ```yaml
 services:
   backup-station:
-    image: ghcr.io/sandman21vs/backup-station:0.2.1
+    image: ghcr.io/sandman21vs/backup-station:0.2.2
     init: true
     restart: unless-stopped
     ports: ["3000:3000"]
