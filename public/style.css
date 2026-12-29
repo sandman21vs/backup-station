@@ -141,3 +141,4 @@ dialog > .row:last-child { position: sticky; bottom: -24px; background: var(--bg
 	.actions > * { flex: 1 1 auto; }
 	.list .button, .list .danger { padding: 8px 12px; }
 }
+.people .row { margin-bottom: 18px; }

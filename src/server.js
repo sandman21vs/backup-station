@@ -355,12 +355,14 @@ const routes = [
 		await save();
 		return {ok: true};
 	}],
-	['POST', /^\/api\/telegram\/connect$/, async () => {
+	['POST', /^\/api\/telegram\/connect$/, async ({body}) => {
 		const settings = botOf();
-		Object.assign(settings, await telegram.find(settings));
+		const found = await telegram.find(settings, body.chat);
+		if (found.people) return {connected: false, people: found.people};
+		Object.assign(settings, found);
 		await save();
 		await telegram.send(settings, '✅ Backup Station is connected. Alerts about your backups arrive here.');
-		return {ok: true};
+		return {connected: true};
 	}],
 	['POST', /^\/api\/telegram\/test$/, async () => {
 		if (!botOf().chat) throw new HttpError(409, 'Connect your Telegram first.');

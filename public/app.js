@@ -534,13 +534,19 @@ function alerts() {
 				await again();
 			})}, field('Bot token', token, 'It works like a password for the bot. It stays on this device.'), error, h('button.primary', {}, 'Continue')));
 	} else if (!bot.connected) {
-		const connect = () => api('POST', '/api/telegram/connect');
+		const people = h('div.people');
 		// Looks for the message by itself, so there is no chat number to find and copy
 		const look = async () => {
 			if (!card.isConnected) return;
 			try {
-				await connect();
-				return again();
+				const found = await api('POST', '/api/telegram/connect');
+				if (found.connected) return again();
+				if (people.childElementCount !== found.people.length + 1) people.replaceChildren(h('p', {}, h('b', {}, 'Your bot got a message. Is this you?')),
+					...found.people.map((who) => h('div.row', {}, h('button.primary', {onclick: action(error, async () => {
+						await api('POST', '/api/telegram/connect', {chat: who.id});
+						await again();
+					})}, `Yes, I am ${who.name}`), who.user && h('span.muted', {}, `@${who.user}`))));
+				error.textContent = '';
 			} catch (problem) {
 				if (!/not arrived/.test(problem.message)) error.textContent = problem.message;
 			}
@@ -549,21 +555,23 @@ function alerts() {
 		card = h('section.part', {}, h('h2', {}, '2. Say hello to your bot'), h('p.muted', {}, 'Open your bot with the button and press Start in Telegram. This page finds your chat by itself.'),
 			h('p', {}, h('a.button.primary', {href: `https://t.me/${bot.bot}?start=${bot.code}`, target: '_blank', rel: 'noreferrer'}, `Open @${bot.bot}`)),
 			h('p.muted.small', {}, 'On another phone or computer, send this message to the bot:'), copy(`/start ${bot.code}`),
-			h('p', {role: 'status'}, 'Waiting for your message…'), error, h('div.row', {}, remove));
+			h('p', {role: 'status'}, 'Waiting for your message…'), people, error, h('div.row', {}, remove));
 		setTimeout(look, 3000);
 	} else {
 		const success = h('input', {type: 'checkbox', checked: bot.success, onchange: action(error, async () => {
 			await api('PUT', '/api/telegram', {success: success.checked});
 			await refresh();
 		})});
-		card = h('section.part', {}, h('h2', {}, 'Telegram is connected'), h('p.muted', {}, `Messages from @${bot.bot} go to ${bot.name || 'you'}.`), bot.problem && h('p.bad', {}, `The last alert was not sent. ${bot.problem}`),
-			h('label.choice', {}, success, h('span', {}, h('b', {}, 'Tell me when a backup is ready'), h('span.muted.small', {}, 'With the number of files and the size'))),
-			h('p', {}, 'You always get a message when:'), h('ul.plain', {}, h('li', {}, 'a backup fails or some files could not be read;'), h('li', {}, 'a server cannot be reached for half an hour, then once a day;'), h('li', {}, 'this device restarted and needs a backup password, once a day.')),
-			h('p.muted.small', {}, 'Reminders come between 9:00 and 20:00. Other messages at night arrive without a sound. If this device is off or has no internet, it cannot warn you.'), result, error,
-			h('div.row', {}, h('button', {onclick: action(error, async () => {
+		card = h('section.part', {}, h('h2', {}, 'Telegram is connected'), h('p.muted', {}, `Messages from @${bot.bot} go to ${bot.name || 'you'}.`),
+			h('div.row', {}, h('button.primary', {onclick: action(error, async () => {
+				result.textContent = '';
 				await api('POST', '/api/telegram/test');
 				result.textContent = 'Sent. Look at your Telegram.';
-			})}, 'Send a test'), remove));
+			})}, 'Send a test message')), result, error, bot.problem && h('p.bad', {}, `The last alert was not sent. ${bot.problem}`),
+			h('label.choice', {}, success, h('span', {}, h('b', {}, 'Tell me when a backup is ready'), h('span.muted.small', {}, 'With the number of files and the size'))),
+			h('p', {}, 'You always get a message when:'), h('ul.plain', {}, h('li', {}, 'a backup fails or some files could not be read;'), h('li', {}, 'a server cannot be reached for half an hour, then once a day;'), h('li', {}, 'this device restarted and needs a backup password, once a day.')),
+			h('p.muted.small', {}, 'Reminders come between 9:00 and 20:00. Other messages at night arrive without a sound. If this device is off or has no internet, it cannot warn you.'),
+			h('div.row', {}, remove));
 	}
 	shell(h('div', {}, h('h1', {}, !view.step ? 'Alerts' : bot?.connected ? 'You will hear from your backups' : 'Do you want alerts?'), h('p', {}, 'A Telegram message when a backup is ready or needs you.')), card, view.step && h('div.row.next', {}, next(bot?.connected ? 'Next: first backup' : 'Skip, I do not want alerts', Boolean(bot?.connected))));
 }

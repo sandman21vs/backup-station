@@ -43,7 +43,12 @@ const onDisk = (word) => fs.readdirSync('/data', {recursive: true}).some((f) => 
 	ok('token accepted', (await call('POST', '/api/telegram', {token: ` ${TOKEN} `, tz: 'Europe/Zurich'})).status === 200);
 	const {code} = (await state()).telegram;
 	await control({updates: [{message: {text: '/start', chat: {id: 666, type: 'private', first_name: 'Stranger'}}}, {message: {text: `/start ${code}`, chat: {id: 667, type: 'group'}}}]});
-	ok('a stranger who writes to the bot is not connected', (await call('POST', '/api/telegram/connect')).status === 422 && !(await state()).telegram.connected);
+	const asked = await call('POST', '/api/telegram/connect');
+	ok('someone who only pressed Start is shown, not connected', asked.body.connected === false && asked.body.people.length === 1 && asked.body.people[0].name === 'Stranger' && !(await state()).telegram.connected);
+	ok('a chat that never wrote, or a group, cannot be picked', (await call('POST', '/api/telegram/connect', {chat: 5})).status === 422 && (await call('POST', '/api/telegram/connect', {chat: 667})).status === 422 && !(await state()).telegram.connected);
+	await call('POST', '/api/telegram/connect', {chat: 666});
+	ok('the person can say which chat is theirs', (await state()).telegram.name === 'Stranger' && (await messages())[0]?.chat_id === 666);
+	await control({clear: true});
 	await control({updates: [{message: {text: `/start ${code}`, chat: {id: 42, type: 'private', first_name: 'Ana'}}}]});
 	await call('POST', '/api/telegram/connect');
 	ok('finds the right chat by itself', (await state()).telegram.name === 'Ana' && (await messages())[0]?.chat_id === 42);

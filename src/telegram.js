@@ -28,12 +28,17 @@ exports.start = async (token) => {
 	return {token: token.trim(), bot: bot.username, code: crypto.randomBytes(8).toString('hex'), chat: null, name: '', success: true};
 };
 
-// Anyone can write to a bot. Only the chat that sends the code shown in the app gets the alerts.
-exports.find = async (settings) => {
+// Anyone can write to a bot. A chat gets the alerts if it sent the code shown in the app, or if the person signed in to the
+// app picks it. Without either, answers with who wrote.
+exports.find = async (settings, picked) => {
 	const updates = await call(settings.token, 'getUpdates', {allowed_updates: ['message']});
-	const message = updates.map((u) => u.message).find((m) => m?.chat?.type === 'private' && m.text === `/start ${settings.code}`);
-	if (!message) throw new Problem('Your message has not arrived yet. Open the bot, press Start and try again.');
-	return {chat: message.chat.id, name: message.chat.first_name ?? message.chat.username ?? ''};
+	const messages = updates.map((u) => u.message).filter((m) => m?.chat?.type === 'private');
+	const name = ({chat}) => [chat.first_name, chat.last_name].filter(Boolean).join(' ') || chat.username || 'No name';
+	const message = picked === undefined ? messages.find((m) => m.text === `/start ${settings.code}`) : messages.find((m) => m.chat.id === picked);
+	if (message) return {chat: message.chat.id, name: name(message)};
+	if (!messages.length || picked !== undefined) throw new Problem('Your message has not arrived yet. Open the bot, press Start and try again.');
+	const people = new Map(messages.map((m) => [m.chat.id, {id: m.chat.id, name: name(m), user: m.chat.username ?? ''}]));
+	return {people: [...people.values()].slice(-5)};
 };
 
 exports.send = (settings, text, silent = false) => call(settings.token, 'sendMessage', {chat_id: settings.chat, text, disable_notification: silent});

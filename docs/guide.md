@@ -22,7 +22,8 @@ works too, but gives this app the same power. See [Security](security.md).
 2. Type a name, then a user name that ends in `bot`.
 3. BotFather answers with a token. Paste it in the app.
 4. Press the button that opens your bot, and press **Start** in Telegram. The app finds your chat by itself: there is no
-   chat number to look for.
+   chat number to look for. If you pressed Start without that button, the app shows who wrote to the bot and asks if it is you.
+5. Press **Send a test message** to see one arrive.
 
 You get a message when:
 
