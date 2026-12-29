@@ -22,12 +22,17 @@ async function restart() {
 	await until(async () => (await fetch(`${APP}/healthz`)).ok);
 	await login();
 }
+const session = async () => (await call('GET', '/api/session')).body;
 const onDisk = (word) => fs.readdirSync('/data', {recursive: true}).some((f) => { try { return fs.readFileSync(`/data/${f}`).includes(word); } catch { return false; } });
 
 (async () => {
 	fs.mkdirSync('/srv/photos', {recursive: true});
 	for (let i = 0; i < 20; i++) fs.writeFileSync(`/srv/photos/${i}.jpg`, Buffer.alloc(100000, i));
-	await until(async () => (await login()).status === 200);
+	await until(async () => (await fetch(`${APP}/healthz`)).ok);
+	ok('a new app has no password and asks for one', (await session()).firstRun === true && (await call('GET', '/api/state')).status === 401);
+	ok('a short password is refused', (await call('POST', '/api/login', {password: 'short'})).status === 400 && (await session()).firstRun);
+	ok('the first visit chooses the password', (await login()).status === 200 && !(await session()).firstRun);
+	ok('after that, another one does not open it', (await call('POST', '/api/login', {password: 'some-other-one'})).status === 403);
 	ok('the first visit opens the setup', (await state()).setup === true);
 	ok('memory cannot go to the disk', (await state()).noSwap === true);
 	fs.writeFileSync('/ctl/key.pub', `restrict,port-forwarding ${(await state()).key}\n`);
@@ -130,5 +135,22 @@ const onDisk = (word) => fs.readdirSync('/data', {recursive: true}).some((f) => 
 	fs.rmSync('/ctl/off');
 	ok('server back: one message', await heard(/server "Test host" is back/, 60), await messages());
 	ok('no repeated messages', (await messages()).filter((x) => /cannot be used/.test(x.text)).length === 1);
+
+	// The password of the app
+	ok('changing it needs the one in use', (await call('PUT', '/api/password', {current: 'not-this-one', password: 'my-new-password'})).status === 403);
+	ok('changing it needs a long one', (await call('PUT', '/api/password', {current: 'app-password-1', password: 'short'})).status === 400);
+	const other = (await fetch(`${APP}/api/login`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({password: 'app-password-1'})})).headers.get('set-cookie').split(';')[0];
+	const opens = async (c) => (await fetch(`${APP}/api/state`, {headers: {cookie: c}})).status === 200;
+	ok('another browser is signed in', await opens(other));
+	ok('the password is changed', (await call('PUT', '/api/password', {current: 'app-password-1', password: 'my-new-password'})).status === 200 && (await session()).signedIn);
+	ok('the other browser is signed out', !(await opens(other)));
+	ok('the old password stops working', (await login()).status === 403);
+	ok('the new one works', (await call('POST', '/api/login', {password: 'my-new-password'})).status === 200);
+	ok('the password is not stored readable', !onDisk('my-new-password'));
+	const plans = (await state()).plans.length;
+	fs.writeFileSync('/data/reset-password', '');
+	await restart();
+	ok('a forgotten password can be reset, and the backups stay', (await state()).plans?.length === plans && plans > 0 && !fs.existsSync('/data/reset-password'));
+	ok('the reset works only once', (await call('POST', '/api/login', {password: 'my-new-password'})).status === 403);
 	finish();
 })().catch((e) => (console.error(e), process.exit(2)));

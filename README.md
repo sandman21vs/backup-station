@@ -26,15 +26,15 @@ Encrypted, versioned backups of your servers, with a web page that anyone in the
 ## Install
 
 **On Umbrel:** open the App Store, choose **Community App Stores** in the ⋯ menu, add
-`https://github.com/sandman21vs/umbrel-testnet5-app-store`, and install **Backup Station** from it. Umbrel shows the
-password of the app when you open it.
+`https://github.com/sandman21vs/umbrel-testnet5-app-store`, and install **Backup Station** from it. Open it
+right away: the first visit chooses the password.
 
 **With Docker:**
 
 ```yaml
 services:
   backup-station:
-    image: ghcr.io/sandman21vs/backup-station:0.2.0
+    image: ghcr.io/sandman21vs/backup-station:0.2.1
     init: true
     restart: unless-stopped
     ports: ["3000:3000"]
@@ -52,7 +52,7 @@ you to choose a password.
 
 | Setting | What it does |
 |---|---|
-| `PASSWORD` | Password of the page. Without it, the first visit asks for one |
+| `PASSWORD` | Password of the page. Without it, the first visit chooses one, and it can be changed in the app |
 | `APP_URL` | Address of the page, added to the Telegram messages |
 | `PORT` | Port inside the container, 3000 if not set |
 

@@ -3,6 +3,20 @@
 The app opens with a step-by-step guide. This page follows the same steps and explains the choices.
 You can open the guide again from the bottom of the **Backups** page.
 
+## The password of the app
+
+The first visit chooses it, so open the app right after installing it. To change it, use **Change it** at the bottom of the
+**Backups** page. Other browsers are then signed out. It is not the password of your backups.
+
+**Forgot it?** Create an empty file named `reset-password` in the data folder of the app and restart the app. The next visit
+chooses a new one, and your backups stay. On Umbrel, in the terminal (Settings → Advanced settings):
+
+```sh
+touch ~/umbrel/app-data/testnet5-backup-station/data/config/reset-password
+```
+
+Then restart the app from its icon.
+
 ## 1. Connect a server
 
 A server is the computer with the files you want to protect.

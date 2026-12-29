@@ -5,7 +5,7 @@ services:
     init: true
     # Starts again when a test kills it, like a restart of the device
     command: ["sh", "-c", "while :; do node /app/src/server.js; sleep 1; done"]
-    environment: {PASSWORD: "app-password-1", APP_URL: "http://umbrel.local:8050", TELEGRAM_API: "http://telegram:9000", ALERT_RETRY: "1000", WATCH_EVERY: "${WATCH_EVERY:-600000}", DAY_HOURS: "0-24"}
+    environment: {PASSWORD: "${PASSWORD-app-password-1}", APP_URL: "http://umbrel.local:8050", TELEGRAM_API: "http://telegram:9000", ALERT_RETRY: "1000", WATCH_EVERY: "${WATCH_EVERY:-600000}", DAY_HOURS: "0-24"}
     mem_limit: 1g
     memswap_limit: 1g
     volumes: ["data:/data", "repos:/repos", "files:/umbrel-files:ro"]

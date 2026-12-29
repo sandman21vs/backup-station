@@ -1,5 +1,6 @@
 // Backup Station: web server, sign-in, scheduler and job queue. Node's built-in modules only.
 const crypto = require('crypto');
+const fs = require('fs');
 const fsp = require('fs/promises');
 const http = require('http');
 const path = require('path');
@@ -13,6 +14,7 @@ const PORT = Number(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
 const REPOS = process.env.REPOS_DIR || '/repos';
 const STATE = path.join(DATA, 'state.json');
+const RESET = path.join(DATA, 'reset-password');
 const PUBLIC = path.join(__dirname, '..', 'public');
 const HOUR = 3600000;
 
@@ -189,22 +191,42 @@ function passwordRight(password) {
 
 let blockedUntil = 0;
 let failures = 0;
-async function login(body, response) {
+function prove(password) {
 	if (Date.now() < blockedUntil) throw new HttpError(429, 'Too many tries. Wait a minute.');
-	if (!process.env.PASSWORD && !state.login) {
-		const salt = crypto.randomBytes(16).toString('hex');
-		state.login = {salt, hash: hash(validate.password(body.password), salt).toString('hex')};
-		await save();
-	} else if (!passwordRight(body.password)) {
+	if (!passwordRight(password)) {
 		if (++failures % 5 === 0) blockedUntil = Date.now() + 60000;
-		throw new HttpError(401, 'Wrong password.');
+		throw new HttpError(403, 'Wrong password.');
 	}
 	failures = 0;
+}
+
+async function choose(password) {
+	const salt = crypto.randomBytes(16).toString('hex');
+	state.login = {salt, hash: hash(validate.password(password), salt).toString('hex')};
+	await save();
+}
+
+function open(response) {
 	for (const [token, expires] of sessions) if (expires < Date.now()) sessions.delete(token);
 	const token = crypto.randomBytes(32).toString('hex');
 	sessions.set(token, Date.now() + 12 * HOUR);
 	response.setHeader('set-cookie', `session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`);
 	return {ok: true};
+}
+
+async function login({password}, response) {
+	if (!process.env.PASSWORD && !state.login) await choose(password);
+	else prove(password);
+	return open(response);
+}
+
+// Signs out every other browser, in case somebody else knew the old password
+async function changePassword({current, password}, response) {
+	if (process.env.PASSWORD) throw new HttpError(409, 'This password comes from the PASSWORD setting of the container. Change it there.');
+	prove(current);
+	await choose(password);
+	sessions.clear();
+	return open(response);
 }
 
 // --- API -----------------------------------------------------------------------------------------
@@ -245,6 +267,7 @@ async function overview() {
 	return {
 		disk: {free: disk.bavail * disk.bsize, total: disk.blocks * disk.bsize},
 		key: await engine.publicKey(),
+		ownPassword: !process.env.PASSWORD,
 		job: job && {planId: job.planId, started: job.started, phase: job.phase, progress: job.progress},
 		queue,
 		apiKeys: state.keys.map(({hash, ...key}) => key),
@@ -524,10 +547,11 @@ async function handle(request, response) {
 			return response.end(await fsp.readFile(path.join(PUBLIC, file)));
 		}
 		if (pathname === '/mcp' || pathname.startsWith('/api/v1/')) return await program(request, response, pathname, query, json);
-		if (pathname === '/api/session' && request.method === 'GET') return json(200, {signedIn: signedIn(request), firstRun: !process.env.PASSWORD && !state.login});
+		if (pathname === '/api/session' && request.method === 'GET') return json(200, {signedIn: signedIn(request), firstRun: !process.env.PASSWORD && !state.login, ownPassword: !process.env.PASSWORD});
 		const body = request.method === 'GET' ? null : await readBody(request);
 		if (pathname === '/api/login' && request.method === 'POST') return json(200, await login(body, response));
 		if (!signedIn(request)) throw new HttpError(401, 'Sign in first.');
+		if (pathname === '/api/password' && request.method === 'PUT') return json(200, await changePassword(body, response));
 		const file = /^\/api\/plans\/(\w+)\/download$/.exec(pathname);
 		if (file && request.method === 'GET') return download(response, file[1], query);
 		for (const [method, pattern, action] of routes) {
@@ -549,6 +573,12 @@ async function start() {
 	} catch (error) {
 		// Starting empty over a damaged file would lose the backup passwords
 		if (error.code !== 'ENOENT') throw error;
+	}
+	// For a forgotten password: whoever can write in this folder can already read everything in it
+	if (fs.existsSync(RESET)) {
+		state.login = null;
+		await save();
+		await fsp.rm(RESET, {force: true});
 	}
 	await engine.setup(state);
 	http.createServer(handle).listen(PORT, '0.0.0.0', () => console.log(`Backup Station is ready on port ${PORT}`));

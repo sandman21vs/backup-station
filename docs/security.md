@@ -40,6 +40,9 @@ password of that one backup is in the memory of the server while it runs, so use
 
 ## On your network
 
+Until somebody chooses the password, whoever opens the page first can. Open the app right after installing it. On Umbrel, only
+people signed in to the Umbrel get that far.
+
 The page uses plain HTTP, as other Umbrel apps do. Do not open it to the internet: use a VPN such as Tailscale. API keys
 travel the same way.
 

@@ -15,8 +15,9 @@ const {fs, crypto, ok, sleep, call, state, plan, done, again, finish} = require(
 
 	// Sign-in and request checks
 	ok('no sign-in, no data', (await call('GET', '/api/state')).status === 401);
-	ok('wrong password refused', (await call('POST', '/api/login', {password: 'x'})).status === 401);
+	ok('wrong password refused', (await call('POST', '/api/login', {password: 'x'})).status === 403);
 	ok('right password accepted', (await call('POST', '/api/login', {password: 'app-password-1'})).status === 200);
+	ok('a password from the settings is not changed here', (await call('PUT', '/api/password', {current: 'app-password-1', password: 'another-one-1'})).status === 409);
 	ok('form posts from other sites refused', (await call('POST', '/api/servers', {}, {'content-type': 'text/plain'})).status === 415);
 	ok('files outside the page not served', (await call('GET', '/..%2fsrc/server.js')).status === 404);
 

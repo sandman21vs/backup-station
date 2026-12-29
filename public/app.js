@@ -24,7 +24,7 @@ async function api(method, url, body) {
 	const response = await fetch(url, {method, headers: method === 'GET' ? {} : {'content-type': 'application/json'}, body: method === 'GET' ? undefined : JSON.stringify(body ?? {})});
 	const result = await response.json().catch(() => ({error: 'The app did not answer. Try again.'}));
 	if (response.status === 401 && url !== '/api/login') {
-		showLogin(false);
+		fetch('/api/session').then((r) => r.json()).then(showLogin);
 		throw new Error('Sign in again.');
 	}
 	if (!response.ok) throw new Error(result.error);
@@ -137,17 +137,39 @@ function setup() {
 
 // --- Sign-in -------------------------------------------------------------------------------------
 
-function showLogin(firstRun) {
+function matching(password, repeat) {
+	if (password.value !== repeat.value) throw new Error('The two passwords are not the same.');
+}
+
+function askPassword() {
+	const input = (kind) => h('input', {type: 'password', autocomplete: kind, required: true});
+	const [current, password, repeat] = [input('current-password'), input('new-password'), input('new-password')];
+	const error = h('p.error', {role: 'alert'});
+	const box = dialog(h('form', {onsubmit: action(error, async () => {
+		matching(password, repeat);
+		await api('PUT', '/api/password', {current: current.value, password: password.value});
+		box.close();
+		dialog(h('h2', {}, 'Password changed'), h('p', {}, 'Other browsers have to sign in again.'), h('form', {method: 'dialog'}, h('button.primary', {}, 'Done')));
+	})}, h('h2', {}, 'Change the password'), h('p.muted', {}, 'This is the password that opens this app. The passwords of your backups stay the same.'),
+	field('Password now', current), field('New password', password, 'At least 10 characters.'), field('New password again', repeat), error,
+	h('div.row', {}, h('button.primary', {}, 'Change password'), h('button', {type: 'button', onclick: () => box.close()}, 'Cancel'))));
+}
+
+function showLogin({firstRun, ownPassword}) {
 	clearTimeout(timer);
 	const password = h('input', {type: 'password', autocomplete: firstRun ? 'new-password' : 'current-password', required: true, autofocus: true});
+	const repeat = h('input', {type: 'password', autocomplete: 'new-password', required: true});
 	const error = h('p.error', {role: 'alert'});
 	const submit = action(error, async () => {
+		if (firstRun) matching(password, repeat);
 		await api('POST', '/api/login', {password: password.value});
 		await refresh();
 		begin();
 	});
 	root.replaceChildren(h('main.front', {}, h('form', {onsubmit: submit}, h('img', {src: '/icon.svg', alt: ''}), h('h1', {}, 'Backup Station'),
-		h('p', {}, firstRun ? 'Choose a password for this page.' : 'Enter the password of this app. Umbrel shows it when you open the app.'), field('Password', password), error, h('button.primary', {}, firstRun ? 'Save password' : 'Sign in'))));
+		h('p', {}, firstRun ? 'Choose a password to open this app. You can change it later.' : ownPassword ? 'Enter the password you chose for this app.' : 'Enter the password of this app.'),
+		field('Password', password, firstRun && 'At least 10 characters.'), firstRun && field('Same password again', repeat), error, h('button.primary', {}, firstRun ? 'Save and open' : 'Sign in'),
+		!firstRun && ownPassword && h('details', {}, h('summary', {}, 'Forgot it?'), h('p', {}, 'Create an empty file named ', h('code', {}, 'reset-password'), ' in the data folder of this app, and restart the app. It asks for a new password, and your backups stay.')))));
 	password.focus();
 }
 
@@ -250,7 +272,8 @@ function home() {
 	shell(h('div.row.spread', {}, h('div', {}, h('h1', {}, title), h('p', {}, text)), h('button.primary', {onclick: add}, data.servers.length ? 'New backup' : 'Add a server')),
 		data.plans.map(planCard),
 		h('section.part', {}, !data.telegram?.connected && data.plans.length > 0 && h('p.muted', {}, 'Want to know when a backup is ready or fails? ', h('button.link', {onclick: () => go('alerts')}, 'Turn on Telegram alerts')),
-			h('p.muted', {}, 'New here? ', h('button.link', {onclick: () => go('setup', {step: 0})}, 'Open the step-by-step guide'))));
+			h('p.muted', {}, 'New here? ', h('button.link', {onclick: () => go('setup', {step: 0})}, 'Open the step-by-step guide')),
+			data.ownPassword && h('p.muted', {}, 'Password of this app: ', h('button.link', {onclick: askPassword}, 'Change it'))));
 }
 
 // --- Create and edit -----------------------------------------------------------------------------
@@ -629,8 +652,8 @@ async function poll() {
 	}
 }
 
-api('GET', '/api/session').then(async ({signedIn, firstRun}) => {
-	if (!signedIn) return showLogin(firstRun);
+api('GET', '/api/session').then(async ({signedIn, firstRun, ownPassword}) => {
+	if (!signedIn) return showLogin({firstRun, ownPassword});
 	await refresh();
 	begin();
 }, (error) => root.replaceChildren(h('main.wrap', {}, h('p.error', {}, error.message))));

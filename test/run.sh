@@ -4,7 +4,7 @@
 cd "$(dirname "$0")" || exit 1
 docker compose -p bst-build build -q app || exit 1
 suite() {
-	export SUITE="$1" WATCH_EVERY="$2"
+	export SUITE="$1" WATCH_EVERY="$2" PASSWORD="$3"
 	run="docker compose -p bst-$1"
 	log=$(mktemp)
 	$run down -v -t 1 >/dev/null 2>&1
@@ -17,8 +17,9 @@ suite() {
 	rm -f "$log"
 	return $result
 }
-suite e2e 600000 & one=$!
-suite access 2000 & two=$!
+# Without a password in the settings, the first visit chooses one
+suite e2e 600000 app-password-1 & one=$!
+suite access 2000 '' & two=$!
 docker run --rm -v "$PWD/..:/a:ro" node:22-alpine node --test /a/test/schedule.test.js | grep -E "^. (pass|fail)"
 failed=0
 docker run --rm -v "$PWD/..:/a:ro" node:22-alpine node --test /a/test/schedule.test.js >/dev/null || failed=1
