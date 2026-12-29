@@ -3,8 +3,10 @@ const crypto = require('crypto');
 const fsp = require('fs/promises');
 const http = require('http');
 const path = require('path');
+const api = require('./api');
 const engine = require('./engine');
 const {lastSlot, nextSlot} = require('./schedule');
+const telegram = require('./telegram');
 const validate = require('./validate');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -14,7 +16,7 @@ const STATE = path.join(DATA, 'state.json');
 const PUBLIC = path.join(__dirname, '..', 'public');
 const HOUR = 3600000;
 
-let state = {servers: [], plans: [], login: null};
+let state = {servers: [], plans: [], login: null, telegram: null, keys: [], setupDone: false};
 let saving = Promise.resolve();
 const save = () =>
 	(saving = saving.catch(() => {}).then(async () => {
@@ -33,6 +35,14 @@ function enqueue(plan) {
 	work();
 }
 
+function stop({id}) {
+	const waiting = queue.indexOf(id);
+	if (waiting >= 0) queue.splice(waiting, 1);
+	if (job?.planId !== id) return;
+	job.cancelled = true;
+	job.child?.kill('SIGTERM');
+}
+
 async function work() {
 	if (job || !queue.length) return;
 	const id = queue.shift();
@@ -44,7 +54,7 @@ async function work() {
 	await save();
 	const entry = {start: job.started, status: 'ok'};
 	try {
-		Object.assign(entry, await engine.backup(plan, state, job));
+		Object.assign(entry, await engine.backup(plan, state, job, save));
 		if (entry.unread) entry.status = 'partial';
 		plan.lastGood = Date.now();
 		plan.tries = 0;
@@ -58,6 +68,7 @@ async function work() {
 		if (plan.tries > 3 || job.cancelled) plan.tries = 0;
 	}
 	entry.end = Date.now();
+	tell(plan, entry);
 	console.log(`${plan.id}: ${entry.status}${entry.error ? ` (${entry.error})` : ''}`);
 	plan.runs = [entry, ...(plan.runs ?? [])].slice(0, 30);
 	plan.bytes = await engine.usage(plan).catch(() => null);
@@ -66,8 +77,92 @@ async function work() {
 	work();
 }
 
+// --- Alerts --------------------------------------------------------------------------------------
+
+const where = process.env.APP_URL ? `\n${process.env.APP_URL}` : '';
+const [DAY_START, DAY_END] = (process.env.DAY_HOURS || '9-20').split('-').map(Number);
+const daytime = (now = Date.now()) => {
+	const hour = Number(new Intl.DateTimeFormat('en-GB', {timeZone: state.telegram?.tz ?? 'UTC', hour: '2-digit', hourCycle: 'h23'}).format(now));
+	return hour >= DAY_START && hour < DAY_END;
+};
+// At night messages arrive without a sound
+const alert = (text) => telegram.notify(state.telegram, text + where, !daytime());
+const count = (number) => (number ?? 0).toLocaleString('en-GB');
+const size = (bytes = 0) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`);
+
+function tell(plan, entry) {
+	const before = plan.runs?.find((r) => r.status !== 'stopped')?.status;
+	const amount = `Added: ${count(entry.newFiles)} files, ${size(entry.added)}. In total: ${count(entry.totalFiles)} files, ${size(entry.totalBytes)}.`;
+	if (entry.status === 'failed') {
+		// The first failure and the end of the tries, not each one in between
+		if (plan.retryAt && plan.tries === 1) alert(`⚠️ The backup "${plan.name}" failed. It tries again in an hour. Open the app to see why.`);
+		else if (!plan.retryAt) alert(`❌ The backup "${plan.name}" failed again and now waits for its next scheduled time. Open the app to see why.`);
+	} else if (entry.status === 'partial') alert(`⚠️ The backup "${plan.name}" finished, but ${count(entry.unread)} files could not be read. ${amount}`);
+	else if (entry.status === 'ok' && (state.telegram?.success || before === 'failed')) alert(`✅ The backup "${plan.name}" finished. ${amount}`);
+}
+
+// Reminders come once a day and only in the daytime
+const reminders = new Map();
+function remind(key, text, now) {
+	if (!state.telegram?.chat || !daytime(now) || now - (reminders.get(key) ?? 0) < 24 * HOUR) return;
+	reminders.set(key, now);
+	alert(text);
+}
+
+function remindLocked(now) {
+	const locked = state.plans.filter(engine.locked);
+	if (!locked.length) reminders.delete('locked');
+	else if (now - started > WATCH) remind('locked', `🔒 Backups are stopped: this device restarted and needs the password of ${locked.map((p) => `"${p.name}"`).join(', ')}. Open the app and type it.`, now);
+}
+
+// Looks for servers that went away. Three misses in a row, so a restart does not raise an alert.
+const WATCH = Number(process.env.WATCH_EVERY) || 10 * 60000;
+const started = Date.now();
+const misses = new Map();
+let watchedAt = 0;
+async function watch(now) {
+	if (now - watchedAt < WATCH) return;
+	watchedAt = now;
+	const used = state.servers.filter((s) => state.plans.some((p) => [p.source.serverId, p.destination.serverId, p.passwordServer].includes(s.id)));
+	for (const server of used) {
+		const key = `off ${server.id}`;
+		const problem = await engine.test(server).then(() => null, (error) => error.message);
+		if (!problem) {
+			if (reminders.delete(key)) alert(`✅ The server "${server.name}" is back.`);
+			misses.delete(server.id);
+			continue;
+		}
+		misses.set(server.id, (misses.get(server.id) ?? 0) + 1);
+		if (misses.get(server.id) >= 3) remind(key, `🔌 The server "${server.name}" cannot be used, so its backups are stopped. ${problem}`, now);
+	}
+}
+
+// --- Passwords kept outside this device ----------------------------------------------------------
+
+async function fetchPassword(plan) {
+	const server = state.servers.find((s) => s.id === plan.passwordServer);
+	if (!server || !engine.locked(plan)) return;
+	const password = await engine.loadPassword(server, plan.id);
+	if (!(await engine.matches(password, plan.verifier))) throw new engine.Problem(`The password on ${server.name} is not the right one.`);
+	engine.passwords.set(plan.id, password);
+}
+
+let fetchedAt = 0;
+async function fetchPasswords(now) {
+	const locked = state.plans.filter((p) => p.passwordServer && engine.locked(p));
+	if (!locked.length || now - fetchedAt < WATCH / 2) return;
+	fetchedAt = now;
+	for (const plan of locked) await fetchPassword(plan).catch((error) => console.error(`${plan.id}: ${error.message}`));
+	if (locked.some((p) => !engine.locked(p))) tick();
+}
+
 function tick(now = Date.now()) {
+	remindLocked(now);
+	watch(now).catch(console.error);
+	fetchPasswords(now).catch(console.error);
+	telegram.flush(state.telegram);
 	for (const plan of state.plans) {
+		if (engine.locked(plan)) continue;
 		const missed = lastSlot(plan.schedule, now) > Math.max(plan.lastAttempt ?? 0, plan.createdAt);
 		if (missed || (plan.retryAt && now >= plan.retryAt)) enqueue(plan);
 	}
@@ -123,6 +218,23 @@ class HttpError extends Error {
 const missing = () => new HttpError(404, 'Not found.');
 const serverOf = (id) => state.servers.find((s) => s.id === id) ?? (() => { throw missing(); })();
 const planOf = (id) => state.plans.find((p) => p.id === id) ?? (() => { throw missing(); })();
+const botOf = () => state.telegram ?? (() => { throw missing(); })();
+const placeOf = (plan) => (plan.password ? 'device' : plan.passwordServer ? 'server' : 'memory');
+const forgetOn = async (serverId, planId) => {
+	const server = state.servers.find((s) => s.id === serverId);
+	if (server) await engine.dropPassword(server, planId).catch((error) => console.error(`${planId}: ${error.message}`));
+};
+// Writes to the new place before the old one is cleared
+async function keep(plan, password, place, serverId) {
+	const old = plan.passwordServer;
+	if (place === 'server') await engine.savePassword(serverOf(serverId), plan.id, password);
+	plan.verifier = place === 'device' ? null : await engine.verifier(password);
+	if (place === 'device') engine.passwords.delete(plan.id);
+	else engine.passwords.set(plan.id, password);
+	plan.password = place === 'device' ? password : null;
+	plan.passwordServer = place === 'server' ? serverId : null;
+	if (old && old !== plan.passwordServer) await forgetOn(old, plan.id);
+}
 const newId = () => crypto.randomBytes(6).toString('hex');
 const busy = (plan) => {
 	if (job?.planId === plan.id || queue.includes(plan.id)) throw new HttpError(409, 'This backup is running. Stop it or wait until it ends.');
@@ -135,13 +247,18 @@ async function overview() {
 		key: await engine.publicKey(),
 		job: job && {planId: job.planId, started: job.started, phase: job.phase, progress: job.progress},
 		queue,
+		apiKeys: state.keys.map(({hash, ...key}) => key),
+		noSwap: await engine.noSwap(),
+		setup: !state.setupDone && !state.plans.length,
+		telegram: state.telegram && {bot: state.telegram.bot, code: state.telegram.chat ? null : state.telegram.code, connected: Boolean(state.telegram.chat), name: state.telegram.name, success: state.telegram.success, problem: telegram.problem},
 		servers: state.servers.map(({id, name, host, port, user, fingerprint}) => ({id, name, host, port, user, fingerprint})),
 		// Passwords never leave with the list, only when asked for one by one
-		plans: state.plans.map(({password, ...plan}) => ({...plan, runs: plan.runs?.slice(0, 10) ?? [], next: plan.retryAt ?? nextSlot(plan.schedule)})),
+		plans: state.plans.map(({password, verifier, ...plan}) => ({...plan, locked: engine.locked(plan) && !password, keepPassword: placeOf({...plan, password}), runs: plan.runs?.slice(0, 12) ?? [], next: plan.retryAt ?? nextSlot(plan.schedule)})),
 	};
 }
 
 const routes = [
+	['POST', /^\/api\/setup$/, async () => ((state.setupDone = true), await save(), {ok: true})],
 	['GET', /^\/api\/state$/, () => overview()],
 	['POST', /^\/api\/servers\/scan$/, ({body}) => engine.scan(validate.address(body))],
 	['POST', /^\/api\/servers$/, async ({body}) => {
@@ -154,7 +271,7 @@ const routes = [
 	['POST', /^\/api\/servers\/(\w+)\/test$/, ({id}) => engine.test(serverOf(id))],
 	['DELETE', /^\/api\/servers\/(\w+)$/, async ({id}) => {
 		const server = serverOf(id);
-		if (state.plans.some((p) => p.source.serverId === id || p.destination.serverId === id)) throw new HttpError(409, 'A backup uses this server. Remove that backup first.');
+		if (state.plans.some((p) => p.source.serverId === id || p.destination.serverId === id || p.passwordServer === id)) throw new HttpError(409, 'A backup uses this server. Remove that backup first.');
 		state.servers = state.servers.filter((s) => s !== server);
 		await engine.saveHosts(state);
 		await save();
@@ -164,7 +281,11 @@ const routes = [
 	['POST', /^\/api\/plans$/, async ({body}) => {
 		const fields = validate.plan(body, state.servers);
 		const encrypted = body.encrypted !== false;
-		const plan = {id: newId(), ...fields, encrypted, password: encrypted ? validate.password(body.password) : null, createdAt: Date.now(), initialized: false, runs: []};
+		const plan = {id: newId(), ...fields, encrypted, password: null, createdAt: Date.now(), initialized: false, runs: []};
+		if (encrypted) {
+			const password = validate.password(body.password);
+			await keep(plan, password, validate.keepPassword(body.keepPassword ?? 'device'), body.passwordServer);
+		}
 		state.plans.push(plan);
 		await save();
 		if (body.runNow) enqueue(plan);
@@ -176,6 +297,10 @@ const routes = [
 		const fields = validate.plan(body, state.servers);
 		// The backups live where they were created, so this and the encryption stay as they are
 		if (JSON.stringify(fields.destination) !== JSON.stringify(plan.destination)) throw new HttpError(400, 'The place where backups are kept cannot change. Create a new backup instead.');
+		if (plan.encrypted && body.keepPassword && (validate.keepPassword(body.keepPassword) !== placeOf(plan) || (body.keepPassword === 'server' && body.passwordServer !== plan.passwordServer))) {
+			if (engine.locked(plan)) throw new HttpError(409, 'Enter the password of this backup first.');
+			await keep(plan, plan.password ?? engine.passwords.get(plan.id), body.keepPassword, body.passwordServer);
+		}
 		if (JSON.stringify(fields.schedule) !== JSON.stringify(plan.schedule)) plan.createdAt = Date.now();
 		Object.assign(plan, fields);
 		await save();
@@ -186,21 +311,74 @@ const routes = [
 		busy(plan);
 		if (body.name !== plan.name) throw new HttpError(400, 'Type the name of the backup to confirm.');
 		state.plans = state.plans.filter((p) => p !== plan);
+		engine.passwords.delete(plan.id);
 		await save();
+		await forgetOn(plan.passwordServer, plan.id);
 		await engine.remove(plan);
 		return {ok: true};
 	}],
-	['POST', /^\/api\/plans\/(\w+)\/run$/, async ({id}) => (enqueue(planOf(id)), {ok: true})],
-	['POST', /^\/api\/plans\/(\w+)\/stop$/, async ({id}) => {
-		const waiting = queue.indexOf(planOf(id).id);
-		if (waiting >= 0) queue.splice(waiting, 1);
-		if (job?.planId === id) {
-			job.cancelled = true;
-			job.child?.kill('SIGTERM');
-		}
+	['POST', /^\/api\/plans\/(\w+)\/run$/, async ({id}) => {
+		await fetchPassword(planOf(id)).catch(() => {});
+		if (engine.locked(planOf(id))) throw new HttpError(409, 'Enter the password of this backup first.');
+		enqueue(planOf(id));
 		return {ok: true};
 	}],
-	['POST', /^\/api\/plans\/(\w+)\/password$/, async ({id}) => ({password: planOf(id).password})],
+	['POST', /^\/api\/plans\/(\w+)\/unlock$/, async ({id, body}) => {
+		const plan = planOf(id);
+		if (!engine.locked(plan)) return {ok: true};
+		if (!(await engine.matches(validate.password(body.password), plan.verifier))) throw new HttpError(400, 'This is not the password of this backup.');
+		engine.passwords.set(plan.id, body.password);
+		tick();
+		return {ok: true};
+	}],
+	['POST', /^\/api\/plans\/(\w+)\/stop$/, async ({id}) => (stop(planOf(id)), {ok: true})],
+	['POST', /^\/api\/plans\/(\w+)\/password$/, async ({id}) => {
+		if (!planOf(id).password) throw new HttpError(409, 'The password of this backup is not saved on this device.');
+		return {password: planOf(id).password};
+	}],
+	['POST', /^\/api\/keys$/, async ({body}) => {
+		if (state.keys.length >= 20) throw new HttpError(400, 'There are already 20 keys. Remove one first.');
+		const {key, record} = api.create(validate.name(body.name), body);
+		state.keys.push(record);
+		await save();
+		return {key};
+	}],
+	['DELETE', /^\/api\/keys\/(\w+)$/, async ({id}) => {
+		state.keys = state.keys.filter((k) => k.id !== id);
+		await save();
+		return {ok: true};
+	}],
+	['POST', /^\/api\/telegram$/, async ({body}) => {
+		const settings = {...(await telegram.start(body.token)), tz: validate.zone(body.tz)};
+		telegram.clear();
+		state.telegram = settings;
+		await save();
+		return {ok: true};
+	}],
+	['POST', /^\/api\/telegram\/connect$/, async () => {
+		const settings = botOf();
+		Object.assign(settings, await telegram.find(settings));
+		await save();
+		await telegram.send(settings, '✅ Backup Station is connected. Alerts about your backups arrive here.');
+		return {ok: true};
+	}],
+	['POST', /^\/api\/telegram\/test$/, async () => {
+		if (!botOf().chat) throw new HttpError(409, 'Connect your Telegram first.');
+		await telegram.send(state.telegram, `This is a test from Backup Station.${where}`);
+		telegram.clear();
+		return {ok: true};
+	}],
+	['PUT', /^\/api\/telegram$/, async ({body}) => {
+		botOf().success = body.success === true;
+		await save();
+		return {ok: true};
+	}],
+	['DELETE', /^\/api\/telegram$/, async () => {
+		telegram.clear();
+		state.telegram = null;
+		await save();
+		return {ok: true};
+	}],
 	['GET', /^\/api\/plans\/(\w+)\/snapshots$/, async ({id}) => {
 		const plan = planOf(id);
 		return {snapshots: plan.initialized ? await engine.snapshots(plan, state) : []};
@@ -244,6 +422,68 @@ function download(response, id, query) {
 	response.on('close', () => child.kill('SIGTERM'));
 }
 
+// --- API for programs and assistants ------------------------------------------------------------
+
+function health(plan) {
+	if (job?.planId === plan.id) return 'running';
+	if (queue.includes(plan.id)) return 'waiting';
+	if (engine.locked(plan)) return 'locked';
+	const last = plan.runs?.[0]?.status;
+	if (!last) return 'never_run';
+	if (last === 'failed' || last === 'stopped') return last;
+	return Date.now() - plan.lastGood > (plan.schedule.every === 'day' ? 2 : 8) * 24 * HOUR ? 'late' : last;
+}
+const needOpen = async (id) => {
+	const plan = planOf(id);
+	await fetchPassword(plan).catch(() => {});
+	if (engine.locked(plan)) throw new HttpError(409, 'This backup is locked. A person has to type its password in the app.');
+	return plan;
+};
+const outside = api.build({
+	known: (error) => error instanceof HttpError || error instanceof engine.Problem || error instanceof validate.Invalid || error instanceof api.ApiError,
+	list: async () => {
+		const disk = await fsp.statfs(REPOS);
+		return {
+			disk: {freeBytes: disk.bavail * disk.bsize, totalBytes: disk.blocks * disk.bsize},
+			backups: state.plans.map((plan) => {
+				const last = plan.runs?.[0];
+				return {
+					id: plan.id, name: plan.name, state: health(plan), encrypted: plan.encrypted, lastGoodAt: plan.lastGood ?? null, nextAt: plan.retryAt ?? nextSlot(plan.schedule), usedBytes: plan.bytes ?? null,
+					progress: job?.planId === plan.id ? {phase: job.phase, percent: job.progress && Math.floor(job.progress.percent * 100), bytes: job.progress?.bytes ?? null, totalBytes: job.progress?.totalBytes ?? null} : null,
+					lastRun: last ? {startedAt: last.start, endedAt: last.end, result: last.status, error: last.error ?? null, newFiles: last.newFiles ?? null, addedBytes: last.added ?? null, totalFiles: last.totalFiles ?? null, totalBytes: last.totalBytes ?? null, unreadFiles: last.unread ?? 0} : null,
+				};
+			}),
+		};
+	},
+	run: async ({id}) => (enqueue(await needOpen(id)), {started: true}),
+	stop: async ({id}) => (stop(planOf(id)), {stopped: true}),
+	snapshots: async ({id}) => {
+		const plan = await needOpen(id);
+		return {snapshots: plan.initialized ? await engine.snapshots(plan, state) : []};
+	},
+	files: async ({id, snapshot, path: folder}) => engine.files(await needOpen(id), state, snapshotOf(new URLSearchParams({snapshot})), validate.absolute(folder)),
+});
+
+async function program(request, response, pathname, query, json) {
+	if (pathname === '/api/v1/openapi.json' && request.method === 'GET') return json(200, api.openapi());
+	const key = api.find(state.keys, request.headers.authorization);
+	if (pathname === '/mcp') {
+		if (request.method !== 'POST') throw new HttpError(405, 'Use POST. This MCP server does not keep a stream open.');
+		const answer = await outside.mcp(await readBody(request), key);
+		if (answer) return json(200, answer);
+		response.writeHead(202);
+		return response.end();
+	}
+	const path = pathname.slice('/api/v1'.length);
+	const file = /^\/backups\/(\w+)\/download$/.exec(path);
+	if (file && request.method === 'GET') {
+		if (!key.files) throw new HttpError(403, 'This key does not have the permission "files".');
+		await needOpen(file[1]);
+		return download(response, file[1], query);
+	}
+	return json(200, await outside.rest(request.method, path, query, key));
+}
+
 async function readBody(request) {
 	if (!/^application\/json\b/.test(request.headers['content-type'] ?? '')) throw new HttpError(415, 'Send JSON.');
 	let size = 0;
@@ -281,6 +521,7 @@ async function handle(request, response) {
 			response.writeHead(200, {'content-type': `${TYPES[path.extname(file)]}; charset=utf-8`, 'cache-control': 'no-cache'});
 			return response.end(await fsp.readFile(path.join(PUBLIC, file)));
 		}
+		if (pathname === '/mcp' || pathname.startsWith('/api/v1/')) return await program(request, response, pathname, query, json);
 		if (pathname === '/api/session' && request.method === 'GET') return json(200, {signedIn: signedIn(request), firstRun: !process.env.PASSWORD && !state.login});
 		const body = request.method === 'GET' ? null : await readBody(request);
 		if (pathname === '/api/login' && request.method === 'POST') return json(200, await login(body, response));

@@ -141,7 +141,36 @@ async function installRestic(server, arch, job) {
 
 // --- Repositories --------------------------------------------------------------------------------
 
-const secret = (plan) => (plan.encrypted ? {env: {RESTIC_PASSWORD: plan.password}, args: []} : {env: {}, args: ['--insecure-no-password']});
+// Passwords of the backups that ask for it after every restart. They are never written to disk.
+const passwords = new Map();
+exports.passwords = passwords;
+exports.locked = (plan) => plan.encrypted && !plan.password && !passwords.has(plan.id);
+const secret = (plan) => {
+	if (!plan.encrypted) return {env: {}, args: ['--insecure-no-password']};
+	if (exports.locked(plan)) throw new Problem('This backup is locked. Enter its password first.');
+	return {env: {RESTIC_PASSWORD: plan.password ?? passwords.get(plan.id)}, args: []};
+};
+// Says if a typed password is right without keeping it. As slow to guess as the password of the backups themselves.
+const stretch = (password, salt) => new Promise((resolve, reject) => crypto.scrypt(password, salt, 32, {N: 32768, r: 8, p: 1, maxmem: 67108864}, (error, key) => (error ? reject(error) : resolve(key))));
+exports.verifier = async (password) => {
+	const salt = crypto.randomBytes(16).toString('hex');
+	return {salt, hash: (await stretch(password, salt)).toString('hex')};
+};
+exports.matches = async (password, verifier) => crypto.timingSafeEqual(await stretch(password, verifier.salt), Buffer.from(verifier.hash, 'hex'));
+// A password can also live on another server. It is read into memory when needed, never written here.
+const FILE = (id) => `"$HOME/.config/backup-station/${id}.password"`;
+exports.savePassword = async (server, id, password) => {
+	const result = await remote(server, `umask 077; mkdir -p "$HOME/.config/backup-station" && printf %s ${quote(password)} > ${FILE(id)}\n`);
+	if (result.code !== 0 || (await exports.loadPassword(server, id)) !== password) throw new Problem(`Could not save the password on ${server.name}: ${lastLine(result.err) || 'it did not arrive complete'}`);
+};
+exports.loadPassword = async (server, id) => {
+	const result = await remote(server, `cat ${FILE(id)}`, {timeout: 30000});
+	if (result.code !== 0) throw new Problem(`The password is no longer on ${server.name}.`);
+	return result.out;
+};
+exports.dropPassword = (server, id) => remote(server, `rm -f ${FILE(id)}`, {timeout: 30000});
+// Memory can be written to a swap file on the disk, unless the container is not allowed to use one
+exports.noSwap = () => fsp.readFile('/sys/fs/cgroup/memory.swap.max', 'utf8').then((v) => v.trim() === '0', () => false);
 const localRepo = (plan) => path.join(REPOS, plan.id);
 
 // How this container opens the repository of a plan: straight from disk, or over SFTP on a server
@@ -276,16 +305,19 @@ async function fromHere(plan, state, job) {
 	return {result, seen: watch.seen};
 }
 
-exports.backup = async (plan, state, job) => {
+exports.backup = async (plan, state, job, save) => {
 	const stopped = () => {
 		if (job.cancelled) throw new Problem('Stopped by you.');
 	};
 	job.phase = 'Opening the backups';
 	// Only one job runs at a time and nobody else writes to the folder of this app, so a lock found there was
 	// left by an interrupted backup. On a server others could be using it: only locks of dead programs go.
-	if (plan.initialized) await restic(plan, state, ['unlock', ...(plan.destination.type === 'umbrel' ? ['--remove-all'] : [])], {job, timeout: 120000});
+	const here = plan.destination.type === 'umbrel';
+	if (plan.initialized || here) await restic(plan, state, ['unlock', ...(here ? ['--remove-all'] : [])], {job, timeout: 120000});
 	await prepare(plan, state, job);
 	plan.initialized = true;
+	// Saved at once: the device may be turned off during the first, long backup
+	await save();
 	stopped();
 
 	const {result, seen} = plan.source.type === 'server' ? await fromServer(plan, state.servers.find((s) => s.id === plan.source.serverId), job) : await fromHere(plan, state, job);
@@ -310,6 +342,7 @@ exports.backup = async (plan, state, job) => {
 		snapshot: seen.summary.snapshot_id.slice(0, 8),
 		newFiles: seen.summary.files_new + seen.summary.files_changed,
 		totalFiles: seen.summary.total_files_processed,
+		totalBytes: seen.summary.total_bytes_processed,
 		added: seen.summary.data_added_packed ?? seen.summary.data_added,
 		unread: result.code === 3 ? Math.max(1, seen.errors) : 0,
 		firstUnread: seen.firstError,

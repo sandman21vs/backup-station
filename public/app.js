@@ -83,9 +83,56 @@ function go(name, extra = {}) {
 	scrollTo(0, 0);
 }
 
-function shell(...content) {
+// Draws the same page again, inside the first setup or outside it
+const stay = (extra = {}) => go(view.name, {step: view.step, ...extra});
+
+// The title goes in the band at the top, everything else below it
+function shell(title, ...content) {
 	const tab = (name, label) => h('button', {'aria-current': view.name === name ? 'page' : null, onclick: () => go(name)}, label);
-	root.replaceChildren(h('main', {}, h('header', {}, h('img', {src: '/icon.svg', alt: ''}), h('strong', {}, 'Backup Station'), h('nav', {}, tab('home', 'Backups'), tab('servers', 'Servers'))), ...content));
+	const inSetup = view.name === 'setup';
+	document.title = `${title.querySelector('h1').textContent} · Backup Station`;
+	root.replaceChildren(h('div.band', {}, h('div.wrap', {}, h('header', {}, h('img', {src: '/icon.svg', alt: ''}), h('strong', {}, 'Backup Station'),
+		inSetup ? h('button.link', {onclick: leaveSetup}, 'Skip setup') : h('nav', {'aria-label': 'Pages'}, tab('home', 'Backups'), tab('servers', 'Servers'), tab('alerts', 'Alerts'), tab('access', 'API'))),
+	inSetup && view.step > 0 && h('ol.steps', {}, STEPS.map((label, i) => h('li', {'aria-current': i + 1 === view.step ? 'step' : null, class: i + 1 < view.step ? 'past' : null}, label))), title)),
+	h('main.wrap', {}, ...content.flat().filter(Boolean)));
+}
+
+// Text to paste somewhere else, with a button that copies it
+function copy(text) {
+	const button = h('button', {type: 'button', onclick: async () => {
+		// Browsers offer the clipboard only on https and localhost, and an Umbrel is usually on http
+		if (navigator.clipboard) await navigator.clipboard.writeText(text);
+		else {
+			getSelection().selectAllChildren(code);
+			document.execCommand('copy');
+		}
+		button.textContent = 'Copied';
+		setTimeout(() => (button.textContent = 'Copy'), 2000);
+	}}, 'Copy');
+	const code = h('p.code', {}, text);
+	return h('div.copy', {}, code, button);
+}
+
+// --- First setup ---------------------------------------------------------------------------------
+
+const STEPS = ['Server', 'Alerts', 'Backup'];
+const leaveSetup = async () => {
+	await api('POST', '/api/setup').catch(() => {});
+	await refresh();
+	go('home');
+};
+const next = (label, primary = true) => h(primary ? 'button.primary' : 'button', {onclick: () => go('setup', {step: view.step + 1})}, label);
+
+function setup() {
+	if (view.step === 1) return servers();
+	if (view.step === 2) return alerts();
+	if (view.step === 3) return edit();
+	shell(h('div', {}, h('h1', {}, 'Keep a safe copy of your files'),
+		h('p', {}, 'Backup Station copies folders from your servers to this device on a schedule. Each backup is a full picture of that day, and you can download any file from it.')),
+		h('section.part', {}, h('h2', {}, 'It takes three steps'), h('p', {}),
+		h('ol.plain', {}, h('li', {}, h('b', {}, 'Add a server. '), 'You paste one command on it, so this app can sign in.'), h('li', {}, h('b', {}, 'Choose if you want alerts. '), 'A Telegram message when a backup is ready or something is wrong. You can skip this.'), h('li', {}, h('b', {}, 'Create your first backup. '), 'Choose the folders, the day and where the password is kept.')),
+		h('p.muted.small', {}, 'Have at hand: the address of the server, its user name and a way to type a command on it. Almost everything can be changed later.'),
+		h('button.primary', {onclick: () => go('setup', {step: 1})}, 'Start')));
 }
 
 // --- Sign-in -------------------------------------------------------------------------------------
@@ -97,10 +144,10 @@ function showLogin(firstRun) {
 	const submit = action(error, async () => {
 		await api('POST', '/api/login', {password: password.value});
 		await refresh();
-		go('home');
+		begin();
 	});
-	root.replaceChildren(h('main', {}, h('form.card.center', {onsubmit: submit}, h('img', {src: '/icon.svg', alt: ''}), h('h1', {}, 'Backup Station'),
-		h('p.muted', {}, firstRun ? 'Choose a password for this page.' : 'Enter the password of this app. Umbrel shows it when you open the app.'), field('Password', password), error, h('button.primary', {}, firstRun ? 'Save password' : 'Sign in'))));
+	root.replaceChildren(h('main.front', {}, h('form', {onsubmit: submit}, h('img', {src: '/icon.svg', alt: ''}), h('h1', {}, 'Backup Station'),
+		h('p', {}, firstRun ? 'Choose a password for this page.' : 'Enter the password of this app. Umbrel shows it when you open the app.'), field('Password', password), error, h('button.primary', {}, firstRun ? 'Save password' : 'Sign in'))));
 	password.focus();
 }
 
@@ -109,6 +156,7 @@ function showLogin(firstRun) {
 function status(plan) {
 	if (data.job?.planId === plan.id) return ['Running', 'good'];
 	if (data.queue.includes(plan.id)) return ['Waiting', 'muted'];
+	if (plan.locked) return ['Locked', 'bad'];
 	const last = plan.runs[0];
 	if (!last) return ['Not run yet', 'muted'];
 	if (last.status === 'failed') return ['Failed', 'bad'];
@@ -118,9 +166,29 @@ function status(plan) {
 	return last.status === 'partial' ? ['Some files missing', 'warn'] : ['Up to date', 'good'];
 }
 
+const span = (minutes) => (minutes < 1.5 ? 'about a minute' : minutes < 60 ? `about ${Math.round(minutes)} min` : `about ${Math.floor(minutes / 60)} h ${Math.round((minutes % 60) / 5) * 5} min`);
+// How long the rest takes at the speed so far. Said only once there is enough to go by.
+function left({started, progress}) {
+	const seconds = (Date.now() - started) / 1000;
+	if (!progress?.bytes || seconds < 20 || progress.percent < 0.005 || progress.percent > 0.995) return '';
+	return `, ${span((progress.totalBytes - progress.bytes) / (progress.bytes / seconds) / 60)} left`;
+}
+
+const RESULTS = {ok: 'Good backup', partial: 'Some files missing', failed: 'Failed', stopped: 'Stopped'};
+function shelf(plan, running) {
+	const day = (time) => new Date(time).toLocaleString('en-GB', {day: 'numeric', month: 'numeric'});
+	const room = Math.max(3, Math.min(12, Math.floor((Math.min(innerWidth, 792) - 40) / 54) - 1));
+	const boxes = plan.runs.slice(0, room).reverse().map((run) => h(`li.${run.status}`, {title: `${RESULTS[run.status]}, ${when(run.start)}${run.totalBytes ? `, ${size(run.totalBytes)}` : ''}`}, h('span', {}, day(run.start))));
+	const percent = Math.floor((data.job?.progress?.percent ?? 0) * 100);
+	const last = running ? h('li.filling', {title: 'Running now'}, h('span', {}, `${percent}%`)) : h('li.next', {title: `Next: ${when(plan.next)}`}, h('span', {}, day(plan.next)));
+	if (running) last.style.setProperty('--done', `${percent}%`);
+	return h('ol.shelf', {'aria-label': 'Last backups, oldest first'}, boxes, last);
+}
+
 function planCard(plan) {
 	const [label, tone] = status(plan);
 	const running = data.job?.planId === plan.id;
+	const busy = running || data.queue.includes(plan.id);
 	const last = plan.runs[0];
 	const error = h('p.error', {role: 'alert'});
 	const act = (path) => action(error, async () => {
@@ -129,32 +197,60 @@ function planCard(plan) {
 		render();
 	});
 	const progress = data.job?.progress;
-	return h('section.card', {},
+	const good = plan.runs.find((r) => r.totalFiles);
+	return h('section.part', {},
 		h('div.row.spread', {}, h('h2', {}, plan.name), h(`span.state.${tone}`, {}, label)),
-		h('p.muted.small', {}, `${place(plan.source)} to ${place(plan.destination).replace('This', 'this')} · ${plan.encrypted ? 'Encrypted' : 'Not encrypted'}`),
+		h('p.muted', {}, `${place(plan.source)} to ${place(plan.destination).replace('This', 'this')}, ${plan.encrypted ? 'encrypted' : 'not encrypted'}`),
+		shelf(plan, running),
 		running && h('div', {}, h('progress', progress ? {max: 1, value: progress.percent, 'aria-label': 'Progress'} : {'aria-label': 'Working'}),
-			h('p.small', {}, progress ? `${data.job.phase}: ${Math.floor(progress.percent * 100)}%, ${size(progress.bytes)} of ${size(progress.totalBytes)}` : `${data.job.phase}…`)),
-		!running && last?.error && h('p.bad', {}, last.error, plan.retryAt ? ` Trying again ${when(plan.retryAt)}.` : ''),
+			h('p', {}, progress ? `${data.job.phase}: ${size(progress.bytes)} of ${size(progress.totalBytes)}${left(data.job)}` : `${data.job.phase}…`)),
+		plan.locked && unlockForm(plan),
+		!running && !plan.locked && last?.error && h('p.bad', {}, `${last.error.replace(/\.$/, '')}.`, plan.retryAt ? ` Trying again ${when(plan.retryAt)}.` : ''),
 		!running && last?.unread > 0 && h('p.warn', {}, `${count(last.unread)} files could not be read${last.firstUnread ? `, for example ${last.firstUnread}` : ''}. The user on the server may not have permission.`),
 		h('dl', {},
 			h('div', {}, h('dt', {}, 'Last good backup'), h('dd', {}, plan.lastGood ? ago(plan.lastGood) : 'None yet')),
-			h('div', {}, h('dt', {}, 'Next'), h('dd', {}, when(plan.next))),
-			h('div', {}, h('dt', {}, 'Space used'), h('dd', {}, plan.destination.type === 'umbrel' ? size(plan.bytes) : 'On the server')),
-			last?.snapshot && h('div', {}, h('dt', {}, 'Added last time'), h('dd', {}, `${count(last.newFiles)} files, ${size(last.added)}`))),
+			h('div', {}, h('dt', {}, 'Next'), h('dd', {}, plan.locked ? 'After you enter the password' : when(plan.next))),
+			good && h('div', {}, h('dt', {}, 'Protected'), h('dd', {}, `${count(good.totalFiles)} files, ${size(good.totalBytes)}`)),
+			plan.destination.type === 'umbrel' && plan.lastGood && plan.bytes > 0 && h('div', {}, h('dt', {}, 'Space used here'), h('dd', {}, size(plan.bytes)))),
 		error,
 		h('div.row.actions', {},
-			running || data.queue.includes(plan.id) ? h('button', {onclick: act('stop')}, 'Stop') : h('button.primary', {onclick: act('run')}, 'Back up now'),
-			plan.lastGood && h('button', {onclick: () => go('files', {plan})}, 'Get files back'),
+			plan.lastGood && !plan.locked && h('button.primary', {onclick: () => go('files', {plan})}, 'Get files back'),
+			busy ? h('button', {onclick: act('stop')}, 'Stop') : !plan.locked && h('button', {onclick: act('run')}, 'Back up now'),
 			!running && h('button', {onclick: () => go('edit', {plan})}, 'Settings')));
+}
+
+// One sentence that answers the question people open this page with
+function headline() {
+	const plans = data.plans;
+	if (!plans.length) return data.servers.length ? ['Nothing is backed up yet', 'Choose what to copy and when. After the first time, only new and changed files are sent.'] : ['Nothing is backed up yet', 'Start with the computer you want to protect. This app connects to it over SSH, so nothing has to be installed there.'];
+	const free = `${size(data.disk.free)} free on this device.`;
+	const wrong = plans.filter((p) => status(p)[1] === 'bad');
+	if (wrong.length) return [wrong.length === 1 ? `${wrong[0].name} needs your attention` : `${wrong.length} backups need your attention`, free];
+	const running = plans.find((p) => p.id === data.job?.planId);
+	if (running) return [`Backing up ${running.name}`, `You can close this page, it goes on by itself. ${free}`];
+	const newest = Math.max(...plans.map((p) => p.lastGood ?? 0));
+	if (plans.some((p) => !p.lastGood)) return [newest ? 'Not everything is backed up yet' : 'Ready for the first backup', free];
+	return [plans.some((p) => status(p)[1] === 'warn') ? 'Backed up, with something to look at' : 'Your files are backed up', `Last backup: ${ago(newest).toLowerCase()}. ${free}`];
+}
+
+function unlockForm(plan) {
+	const password = h('input', {type: 'password', autocomplete: 'off', required: true});
+	const error = h('p.error', {role: 'alert'});
+	const keeper = data.servers.find((s) => s.id === plan.passwordServer);
+	return h('form.notice', {onsubmit: action(error, async () => {
+		await api('POST', `/api/plans/${plan.id}/unlock`, {password: password.value});
+		await refresh();
+		render();
+	})}, h('p', {}, keeper ? `The password could not be read from ${keeper.name} yet. This app keeps trying, or you can type it.` : 'This device restarted, so it needs the backup password again. Backups wait until you type it.'), field('Backup password', password), error, h('button.primary', {}, 'Unlock'));
 }
 
 function home() {
 	const add = () => go(data.servers.length ? 'edit' : 'servers');
-	shell(
-		h('div.row.spread.title', {}, h('div', {}, h('h1', {}, 'Backups'), h('p.muted', {}, `${size(data.disk.free)} free of ${size(data.disk.total)}`)), data.plans.length > 0 && h('button.primary', {onclick: add}, 'New backup')),
-		data.plans.length ? data.plans.map(planCard) : h('section.card', {}, h('h2', {}, data.servers.length ? 'Set up your first backup' : 'Start by adding a server'),
-			h('p.muted', {}, data.servers.length ? 'Choose what to copy and when. Only new and changed files are sent after the first time.' : 'Add the computer you want to protect. Nothing has to be installed on it: this app connects over SSH.'),
-			h('button.primary', {onclick: add}, data.servers.length ? 'New backup' : 'Add a server')));
+	const [title, text] = headline();
+	shell(h('div.row.spread', {}, h('div', {}, h('h1', {}, title), h('p', {}, text)), h('button.primary', {onclick: add}, data.servers.length ? 'New backup' : 'Add a server')),
+		data.plans.map(planCard),
+		h('section.part', {}, !data.telegram?.connected && data.plans.length > 0 && h('p.muted', {}, 'Want to know when a backup is ready or fails? ', h('button.link', {onclick: () => go('alerts')}, 'Turn on Telegram alerts')),
+			h('p.muted', {}, 'New here? ', h('button.link', {onclick: () => go('setup', {step: 0})}, 'Open the step-by-step guide'))));
 }
 
 // --- Create and edit -----------------------------------------------------------------------------
@@ -226,8 +322,27 @@ function edit() {
 	const openBox = h('div.notice', {hidden: true}, h('p', {}, h('b', {}, 'Anyone who gets the disk can read these backups.')), h('p.small', {}, 'Encryption costs almost nothing in speed. Turn it off only if you have a reason. This cannot be changed later.'));
 	const encrypted = (value, title, text, checked) => choice('encryption', value, title, text, checked, () => {
 		secretBox.hidden = value !== 'yes';
+		placeBox.hidden = value !== 'yes';
 		openBox.hidden = value === 'yes';
 	});
+	const places = h('fieldset');
+	const keeper = h('select', {}, data.servers.map((s) => h('option', {value: s.id, selected: s.id === old?.passwordServer}, `${s.name} (${s.host})`)));
+	const keeperField = field('Server that keeps the password', keeper, 'Choose one with an encrypted disk. Without that, someone who takes both devices can open the backups.');
+	const swapNote = h('p.warn.small', {}, 'This device may write its memory to the disk when it runs low, and the password could go with it.');
+	const moveNote = h('p.notice', {hidden: true}, 'The password was saved on the disk of this device until now, and erasing it from an SSD is not certain. To be safe against theft, also create a new backup with another password and delete this one later.');
+	const showPlace = () => {
+		const value = places.querySelector(':checked').value;
+		keeperField.hidden = value !== 'server';
+		swapNote.hidden = value === 'device' || data.noSwap;
+		moveNote.hidden = !(old?.keepPassword === 'device' && value !== 'device');
+	};
+	const place = (value, title, text) => choice('place', value, title, text, value === (old?.keepPassword ?? 'device'), showPlace);
+	places.append(h('legend', {}, 'Where to keep the password'),
+		place('device', 'On this device', 'Backups run without you. Someone who steals this device can open them.'),
+		place('memory', 'Only in memory', `Safe if this device is stolen. After every restart you type the password again, and backups wait until then.${data.telegram?.connected ? ' Telegram reminds you.' : ' Turn on Telegram alerts to be reminded.'}`),
+		data.servers.length > 0 && place('server', 'On another server', 'Safe if only this device is stolen. It reads the password from that server when it starts, so backups run without you.') || '');
+	const placeBox = h('div', {}, places, keeperField, swapNote, moveNote);
+	const placeBody = () => ({keepPassword: places.querySelector(':checked').value, passwordServer: keeper.value});
 	const targetField = field('Folder on the server for the backups', target, 'It is created if it does not exist.');
 	const serverField = field('Server', servers);
 	const dumpField = h('details', {open: Boolean(old?.dump)}, h('summary', {}, 'Database'), field('Command that writes the database to its output', dump, 'Runs on the server before each backup. Copying the files of a running database can give a broken copy, so use a command like the example. The user must be allowed to run it.'));
@@ -274,29 +389,31 @@ function edit() {
 			source: kind === 'umbrel' ? {type: 'umbrel'} : server, destination: kind === 'umbrel' ? {...server, path: target.value} : {type: 'umbrel'},
 			schedule: {every: every.value, weekday: Number(weekday.value), hour, minute, tz: old?.schedule.tz ?? TZ},
 		};
-		if (old) await api('PUT', `/api/plans/${old.id}`, body);
-		else await api('POST', '/api/plans', {...body, encrypted: secret, password: secret ? password.value : undefined, runNow: now.checked});
+		if (old) await api('PUT', `/api/plans/${old.id}`, {...body, ...(old.encrypted && !old.locked ? placeBody() : {})});
+		else await api('POST', '/api/plans', {...body, encrypted: secret, password: secret ? password.value : undefined, ...(secret ? placeBody() : {}), runNow: now.checked});
 		await refresh();
 		go('home');
 	});
 
 	shell(
-		h('div.title', {}, h('h1', {}, old ? old.name : 'New backup')),
+		h('div', {}, h('h1', {}, old ? old.name : view.step ? 'Create your first backup' : 'New backup')),
 		h('form', {onsubmit: submit},
-			h('section.card', {}, !old && h('fieldset', {}, h('legend', {}, 'What do you want to protect?'), kinds.map((k) => choice('kind', k, KINDS[k].title, KINDS[k].text, k === kind, () => setKind(k)))), serverField, targetField,
+			h('section.part', {}, !old && h('fieldset', {}, h('legend', {}, 'What do you want to protect?'), kinds.map((k) => choice('kind', k, KINDS[k].title, KINDS[k].text, k === kind, () => setKind(k)))), serverField, targetField,
 				h('h3', {}, 'Folders'), hint, folders, h('p', {}, h('button', {type: 'button', onclick: addFolder}, 'Add folder')), skipNote,
 				h('details', {}, h('summary', {}, 'Folders to skip'), field('Skip these', excludes, 'Full paths, or names such as *.tmp.')), dumpField),
-			h('section.card', {}, h('fieldset', {}, h('legend', {}, 'When'), h('div.grid', {}, field('How often', every), dayField, field('Time', time)), h('p.muted.small', {}, `Time zone: ${old?.schedule.tz ?? TZ}. If a backup is missed, it runs as soon as possible.`)), field('Backups to keep', keep, 'A file that did not change takes no extra space.')),
-			!old && h('section.card', {}, h('fieldset', {}, h('legend', {}, 'Encryption'), encrypted('yes', 'Encrypt the backups', 'Recommended', true), encrypted('no', 'Do not encrypt', 'Anyone with access to the disk can read them', false)), secretBox, openBox),
-			h('section.card', {}, field('Name', name), !old && h('label.choice', {}, now, h('span', {}, 'Make the first backup now')), error, h('div.row', {}, h('button.primary', {}, old ? 'Save' : 'Create backup'), h('button', {type: 'button', onclick: () => go('home')}, 'Cancel')))),
-		old && h('section.card', {}, h('h2', {}, 'More'), h('p', {}), h('div.row', {}, old.encrypted && h('button', {onclick: () => showPassword(old)}, 'Show backup password'), h('button.danger', {onclick: () => removePlan(old)}, 'Delete backup'))));
+			h('section.part', {}, h('fieldset', {}, h('legend', {}, 'When'), h('div.grid', {}, field('How often', every), dayField, field('Time', time)), h('p.muted.small', {}, `Time zone: ${old?.schedule.tz ?? TZ}. If a backup is missed, it runs as soon as possible.`)), field('Backups to keep', keep, 'A file that did not change takes no extra space.')),
+			!old && h('section.part', {}, h('fieldset', {}, h('legend', {}, 'Encryption'), encrypted('yes', 'Encrypt the backups', 'Recommended', true), encrypted('no', 'Do not encrypt', 'Anyone with access to the disk can read them', false)), secretBox, openBox, placeBox),
+			old?.encrypted && !old.locked && h('section.part', {}, placeBox),
+			h('section.part', {}, field('Name', name), !old && h('label.choice', {}, now, h('span', {}, 'Make the first backup now')), error, h('div.row', {}, h('button.primary', {}, old ? 'Save' : 'Create backup'), h('button', {type: 'button', onclick: () => (view.step ? leaveSetup() : go('home'))}, 'Cancel')))),
+		old && h('section.part', {}, h('h2', {}, 'More'), h('p', {}), h('div.row', {}, old.keepPassword === 'device' && old.encrypted && h('button', {onclick: () => showPassword(old)}, 'Show backup password'), h('button.danger', {onclick: () => removePlan(old)}, 'Delete backup'))));
 	setKind(kind);
 	showDay();
+	showPlace();
 }
 
 async function showPassword(plan) {
 	const {password} = await api('POST', `/api/plans/${plan.id}/password`);
-	const box = dialog(h('h2', {}, 'Backup password'), h('p.muted', {}, 'Keep a copy outside this device and outside the server.'), h('p.code', {}, password), h('button', {onclick: () => box.close()}, 'Close'));
+	const box = dialog(h('h2', {}, 'Backup password'), h('p.muted', {}, 'Keep a copy outside this device and outside the server.'), copy(password), h('button', {onclick: () => box.close()}, 'Close'));
 }
 
 function removePlan(plan) {
@@ -340,7 +457,7 @@ function files() {
 		}
 	};
 	select.addEventListener('change', () => ((view.auto = '/'), open('/')));
-	shell(h('div.title', {}, h('h1', {}, 'Get files back'), h('p.muted', {}, plan.name)), h('section.card', {}, field('From the backup of', select), crumbs, error, list), h('button', {onclick: () => go('home')}, 'Back'));
+	shell(h('div', {}, h('h1', {}, 'Get files back'), h('p', {}, plan.name)), h('section.part', {}, field('From the backup of', select), crumbs, error, list), h('button', {onclick: () => go('home')}, 'Back'));
 	list.replaceChildren(h('li.muted', {}, 'Reading the backups…'));
 	api('GET', `/api/plans/${plan.id}/snapshots`).then(({snapshots}) => {
 		select.replaceChildren(...snapshots.map((s) => h('option', {value: s.id}, `${when(s.time)}${s.files ? `, ${count(s.files)} files, ${size(s.bytes)}` : ''}`)));
@@ -366,7 +483,7 @@ function servers() {
 			const {id} = await api('POST', '/api/servers', {name: name.value, ...address, user: user.value.trim(), hostKey: found.hostKey});
 			box.close();
 			await refresh();
-			go('servers', {tested: id});
+			stay({tested: id});
 		})}, 'Yes, add it'), h('button', {onclick: () => box.close()}, 'Cancel')));
 	});
 	const card = (server) => {
@@ -383,20 +500,111 @@ function servers() {
 			}
 		})}, 'Test connection');
 		if (view.tested === server.id) queueMicrotask(() => test.click());
-		return h('section.card', {}, h('h2', {}, server.name), h('p.muted', {}, `${server.user}@${server.host}${server.port === 22 ? '' : `, port ${server.port}`}`), result, problem, h('div.row', {}, test, h('button.danger', {onclick: action(problem, async () => {
+		return h('section.part', {}, h('h2', {}, server.name), h('p.muted', {}, `${server.user}@${server.host}${server.port === 22 ? '' : `, port ${server.port}`}`), result, problem, h('div.row', {}, test, h('button.danger', {onclick: action(problem, async () => {
 			await api('DELETE', `/api/servers/${server.id}`);
 			await refresh();
-			go('servers');
+			stay();
 		})}, 'Remove')));
 	};
-	shell(h('div.title', {}, h('h1', {}, 'Servers'), h('p.muted', {}, 'Computers this app can reach over SSH. Nothing has to be installed on them.')), data.servers.map(card),
-		h('section.card', {}, h('h2', {}, 'Add a server'), h('p', {}), h('h3', {}, '1. Let this app in'), h('p.muted', {}, 'Run this on the server, signed in as the user that can read the files:'), h('p.code', {}, command), h('p.muted.small', {}, 'The key only works for this app. To take the access away, delete that line from the file.'),
-			h('h3', {}, '2. Tell the app where it is'), h('form', {onsubmit: submit}, h('div.grid', {}, field('Name', name), field('Address', host), field('User', user), field('SSH port', port)), error, h('button.primary', {}, 'Continue'))));
+	const ready = view.step && data.servers.length > 0;
+	shell(h('div', {}, h('h1', {}, ready ? 'Your server is connected' : view.step ? 'Connect your server' : 'Servers'), h('p', {}, 'Computers this app can reach over SSH. Nothing has to be installed on them.')), data.servers.map(card),
+		ready && h('div.row.next', {}, next('Next: alerts')),
+		h(ready ? 'details.part' : 'section.part', {}, h(ready ? 'summary' : 'h2', {}, ready ? 'Add another server' : 'Add a server'), h('h3', {}, '1. Let this app in'), h('p.muted', {}, 'Run this on the server, signed in as the user that can read the files:'), copy(command), h('p.muted.small', {}, 'The key only works for this app. To take the access away, delete that line from the file.'),
+			h('h3', {}, '2. Tell the app where it is'), h('form', {onsubmit: submit}, h('div.grid', {}, field('Name', name), field('Address', host), field('User', user), field('SSH port', port)), error, h(ready ? 'button' : 'button.primary', {}, 'Continue'))));
+}
+
+// --- Alerts --------------------------------------------------------------------------------------
+
+function alerts() {
+	const bot = data.telegram;
+	const error = h('p.error', {role: 'alert'});
+	const result = h('p.small', {role: 'status'});
+	const again = async () => (await refresh(), stay());
+	const remove = h('button.danger', {onclick: action(error, async () => {
+		await api('DELETE', '/api/telegram');
+		await again();
+	})}, bot?.connected ? 'Turn off alerts' : 'Use another bot');
+	let card;
+	if (!bot) {
+		const token = h('input', {required: true, autocomplete: 'off', spellcheck: false, placeholder: '123456789:AAE…'});
+		card = h('section.part', {}, h('h2', {}, '1. Create your bot'), h('p.muted', {}, 'The messages come from a bot that only you control. It is free and takes a minute.'),
+			h('ol.plain', {}, h('li', {}, 'Open ', h('a', {href: 'https://t.me/BotFather', target: '_blank', rel: 'noreferrer'}, '@BotFather'), ' in Telegram and press ', h('b', {}, 'Start'), '.'), h('li', {}, 'Send ', h('code', {}, '/newbot'), '.'), h('li', {}, 'Type a name for it, for example My backups.'), h('li', {}, 'Type a user name that ends in bot, for example my_home_backups_bot.'), h('li', {}, 'BotFather answers with a token. Copy it and paste it here.')),
+			h('form', {onsubmit: action(error, async () => {
+				await api('POST', '/api/telegram', {token: token.value, tz: TZ});
+				await again();
+			})}, field('Bot token', token, 'It works like a password for the bot. It stays on this device.'), error, h('button.primary', {}, 'Continue')));
+	} else if (!bot.connected) {
+		const connect = () => api('POST', '/api/telegram/connect');
+		// Looks for the message by itself, so there is no chat number to find and copy
+		const look = async () => {
+			if (!card.isConnected) return;
+			try {
+				await connect();
+				return again();
+			} catch (problem) {
+				if (!/not arrived/.test(problem.message)) error.textContent = problem.message;
+			}
+			setTimeout(look, 4000);
+		};
+		card = h('section.part', {}, h('h2', {}, '2. Say hello to your bot'), h('p.muted', {}, 'Open your bot with the button and press Start in Telegram. This page finds your chat by itself.'),
+			h('p', {}, h('a.button.primary', {href: `https://t.me/${bot.bot}?start=${bot.code}`, target: '_blank', rel: 'noreferrer'}, `Open @${bot.bot}`)),
+			h('p.muted.small', {}, 'On another phone or computer, send this message to the bot:'), copy(`/start ${bot.code}`),
+			h('p', {role: 'status'}, 'Waiting for your message…'), error, h('div.row', {}, remove));
+		setTimeout(look, 3000);
+	} else {
+		const success = h('input', {type: 'checkbox', checked: bot.success, onchange: action(error, async () => {
+			await api('PUT', '/api/telegram', {success: success.checked});
+			await refresh();
+		})});
+		card = h('section.part', {}, h('h2', {}, 'Telegram is connected'), h('p.muted', {}, `Messages from @${bot.bot} go to ${bot.name || 'you'}.`), bot.problem && h('p.bad', {}, `The last alert was not sent. ${bot.problem}`),
+			h('label.choice', {}, success, h('span', {}, h('b', {}, 'Tell me when a backup is ready'), h('span.muted.small', {}, 'With the number of files and the size'))),
+			h('p', {}, 'You always get a message when:'), h('ul.plain', {}, h('li', {}, 'a backup fails or some files could not be read;'), h('li', {}, 'a server cannot be reached for half an hour, then once a day;'), h('li', {}, 'this device restarted and needs a backup password, once a day.')),
+			h('p.muted.small', {}, 'Reminders come between 9:00 and 20:00. Other messages at night arrive without a sound. If this device is off or has no internet, it cannot warn you.'), result, error,
+			h('div.row', {}, h('button', {onclick: action(error, async () => {
+				await api('POST', '/api/telegram/test');
+				result.textContent = 'Sent. Look at your Telegram.';
+			})}, 'Send a test'), remove));
+	}
+	shell(h('div', {}, h('h1', {}, !view.step ? 'Alerts' : bot?.connected ? 'You will hear from your backups' : 'Do you want alerts?'), h('p', {}, 'A Telegram message when a backup is ready or needs you.')), card, view.step && h('div.row.next', {}, next(bot?.connected ? 'Next: first backup' : 'Skip, I do not want alerts', Boolean(bot?.connected))));
+}
+
+// --- API and assistants --------------------------------------------------------------------------
+
+function access() {
+	const name = h('input', {required: true, maxLength: 60, placeholder: 'Claude on my laptop'});
+	const run = h('input', {type: 'checkbox'});
+	const read = h('input', {type: 'checkbox'});
+	const error = h('p.error', {role: 'alert'});
+	const row = (key) => h('li', {}, h('span.name', {}, h('b', {}, key.name), h('br'), h('span.muted.small', {}, `${['See the state', key.run && 'start and stop', key.files && 'see and download files'].filter(Boolean).join(', ')} · ${key.usedAt ? `Used ${ago(key.usedAt).toLowerCase()}` : 'Never used'}`)),
+		h('button.danger', {'aria-label': `Remove ${key.name}`, onclick: action(error, async () => {
+			await api('DELETE', `/api/keys/${key.id}`);
+			await refresh();
+			stay();
+		})}, 'Remove'));
+	const created = (key) => {
+		const box = dialog(h('h2', {}, 'Your new key'), h('p.muted', {}, 'Copy it now. It is not shown again.'), copy(key),
+			h('h3', {}, 'Claude Code'), copy(`claude mcp add --transport http backup-station ${location.origin}/mcp --header "Authorization: Bearer ${key}"`),
+			h('h3', {}, 'Any program'), copy(`curl -H "Authorization: Bearer ${key}" ${location.origin}/api/v1/backups`),
+			h('button', {onclick: () => (box.close(), stay())}, 'Done'));
+	};
+	shell(h('div', {}, h('h1', {}, 'API and AI assistants'), h('p', {}, 'Let another program, or an assistant that speaks MCP, follow your backups.')),
+		data.apiKeys.length > 0 && h('section.part', {}, h('h2', {}, 'Keys'), h('ul.list', {}, data.apiKeys.map(row))),
+		h('section.part', {}, h('h2', {}, 'New key'), h('p.muted', {}, 'Give each program its own key, so you can take one away without touching the others.'),
+			h('form', {onsubmit: action(error, async () => {
+				const {key} = await api('POST', '/api/keys', {name: name.value, run: run.checked, files: read.checked});
+				await refresh();
+				created(key);
+			})}, field('What will use it', name), h('fieldset', {}, h('legend', {}, 'What it can do'),
+				h('p.muted.small', {}, 'Every key can see the names, state and size of your backups.'),
+				h('label.choice', {}, run, h('span', {}, h('b', {}, 'Start and stop backups'))),
+				h('label.choice', {}, read, h('span', {}, h('b', {}, 'See and download files'), h('span.muted.small', {}, 'It can read everything inside your backups. Leave this off if you are not sure.')))), error, h('button.primary', {}, 'Create key'))),
+		h('section.part', {}, h('h2', {}, 'Good to know'), h('p.muted', {}, 'No key can see passwords, delete backups, or change servers. Use this only on your home network or a VPN, because the connection itself is not encrypted.'), h('p', {}, 'Address for assistants: ', h('code', {}, `${location.origin}/mcp`)), h('p', {}, h('a', {href: '/api/v1/openapi.json', target: '_blank'}, 'Description of the API (OpenAPI)'))));
 }
 
 // --- Main ----------------------------------------------------------------------------------------
 
-const render = () => ({home, edit, files, servers})[view.name]();
+const render = () => ({home, edit, files, servers, alerts, access, setup})[view.name]();
+const begin = () => (data.setup ? go('setup', {step: data.servers.length ? 1 : 0}) : go('home'));
 
 async function refresh() {
 	clearTimeout(timer);
@@ -407,7 +615,7 @@ async function poll() {
 	try {
 		await refresh();
 		// Only the overview redraws by itself: redrawing a form would lose what is being typed
-		if (view.name === 'home' && !document.querySelector('dialog') && !(document.activeElement?.tagName === 'BUTTON' && !data.job)) render();
+		if (view.name === 'home' && !document.querySelector('dialog') && document.activeElement?.tagName !== 'INPUT' && ![...document.querySelectorAll('main input')].some((i) => i.value) && !(document.activeElement?.tagName === 'BUTTON' && !data.job)) render();
 	} catch {
 		if (data) timer = setTimeout(poll, 10000);
 	}
@@ -416,5 +624,5 @@ async function poll() {
 api('GET', '/api/session').then(async ({signedIn, firstRun}) => {
 	if (!signedIn) return showLogin(firstRun);
 	await refresh();
-	render();
-}, (error) => root.replaceChildren(h('main', {}, h('p.error', {}, error.message))));
+	begin();
+}, (error) => root.replaceChildren(h('main.wrap', {}, h('p.error', {}, error.message))));

@@ -1,21 +1,30 @@
-name: backup-station-test
 services:
   app:
     build: ..
     image: backup-station:test
     init: true
-    environment: {PASSWORD: "app-password-1"}
+    # Starts again when a test kills it, like a restart of the device
+    command: ["sh", "-c", "while :; do node /app/src/server.js; sleep 1; done"]
+    environment: {PASSWORD: "app-password-1", APP_URL: "http://umbrel.local:8050", TELEGRAM_API: "http://telegram:9000", ALERT_RETRY: "1000", WATCH_EVERY: "${WATCH_EVERY:-600000}", DAY_HOURS: "0-24"}
+    mem_limit: 1g
+    memswap_limit: 1g
     volumes: ["data:/data", "repos:/repos", "files:/umbrel-files:ro"]
-    ports: ["127.0.0.1:18050:3000"]
+    ports: ["127.0.0.1:${PORT:-0}:3000"]
   host:
     image: alpine:3
     init: true
     command: ["sh", "/host.sh"]
-    volumes: ["./host.sh:/host.sh:ro", "srv:/srv", "ctl:/ctl"]
+    volumes: ["./host.sh:/host.sh:ro", "srv:/srv", "ctl:/ctl", "home:/home"]
+  telegram:
+    image: node:22-alpine
+    init: true
+    command: ["node", "/telegram.js"]
+    volumes: ["./telegram.js:/telegram.js:ro"]
   tests:
     image: node:22-alpine
     profiles: ["tests"]
-    depends_on: [app, host]
-    command: ["node", "/t/e2e.js"]
-    volumes: ["./e2e.js:/t/e2e.js:ro", "srv:/srv", "ctl:/ctl", "repos:/repos", "files:/files", "data:/data"]
-volumes: {data: , repos: , srv: , ctl: , files: }
+    depends_on: [app, host, telegram]
+    pid: "service:app"
+    command: ["node", "/t/${SUITE:-e2e}.js"]
+    volumes: ["./:/t:ro", "srv:/srv", "ctl:/ctl", "repos:/repos", "files:/files", "data:/data", "home:/home"]
+volumes: {data: , repos: , srv: , ctl: , files: , home: }

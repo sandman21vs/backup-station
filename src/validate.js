@@ -19,6 +19,7 @@ const absolute = (value, label = 'Folder') => {
 	return path.length > 1 ? path.replace(/\/+$/, '') || '/' : path;
 };
 exports.absolute = absolute;
+exports.name = (value) => text(value, 'Name', 60);
 
 exports.address = (body) => {
 	const host = text(body.host, 'Address', 253);
@@ -32,6 +33,15 @@ exports.server = (body) => {
 	const hostKey = text(body.hostKey, 'Server identity', 2000);
 	if (!/^[a-z0-9-]+ [A-Za-z0-9+/=]+$/.test(hostKey)) fail('Server identity is not valid.');
 	return {name: text(body.name, 'Name', 60), ...exports.address(body), user, hostKey};
+};
+
+exports.zone = (value) => {
+	try {
+		new Intl.DateTimeFormat('en-US', {timeZone: text(value, 'Time zone', 60)});
+		return value;
+	} catch {
+		return fail('Time zone is not valid.');
+	}
 };
 
 exports.plan = (body, servers) => {
@@ -61,14 +71,15 @@ exports.plan = (body, servers) => {
 
 	const s = body.schedule ?? {};
 	if (!['day', 'week'].includes(s.every)) fail('Choose how often to back up.');
-	try {
-		new Intl.DateTimeFormat('en-US', {timeZone: text(s.tz, 'Time zone', 60)});
-	} catch {
-		fail('Time zone is not valid.');
-	}
+	exports.zone(s.tz);
 	const schedule = {every: s.every, weekday: whole(s.weekday ?? 0, 'Day', 0, 6), hour: whole(s.hour, 'Hour', 0, 23), minute: whole(s.minute, 'Minute', 0, 59), tz: s.tz};
 	if (!['all', 'smart'].includes(body.keep)) fail('Choose how many backups to keep.');
 	return {name: text(body.name, 'Name', 60), kind: ['immich', 'nextcloud', 'umbrel', 'custom'].includes(body.kind) ? body.kind : 'custom', source, destination, paths, excludes, dump, schedule, keep: body.keep};
+};
+
+exports.keepPassword = (value) => {
+	if (!['device', 'memory', 'server'].includes(value)) fail('Choose where to keep the password.');
+	return value;
 };
 
 exports.password = (value) => {

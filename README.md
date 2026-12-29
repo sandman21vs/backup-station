@@ -1,49 +1,67 @@
 # Backup Station
 
-Encrypted, versioned backups of your servers, with a simple web page. Made to run on an Umbrel, works anywhere Docker does.
+Encrypted, versioned backups of your servers, with a web page that anyone in the house can use. Made for
+[Umbrel](https://umbrel.com), and works anywhere Docker does.
 
-- **Nothing to install on your servers.** The app connects over SSH and only sends what is new or changed.
-- **Every backup can be opened on its own.** Browse it by date and download a file or a folder.
-- **Encrypted by default** with [restic](https://restic.net). You can turn it off for each backup.
+- **Nothing to install on your servers.** The app connects over SSH and sends only what is new or changed.
+- **Get one photo back, or everything.** Choose a day, open the folders, download a file or a zip.
+- **Encrypted by default**, and you choose where the password lives: on the device, only in memory, or on another server.
+- **Telegram messages** when a backup is ready, fails, or a server goes away. Optional, and set up in a minute.
 - **Ready-made choices** for Immich, Nextcloud and the files on the device itself, or any folder.
-- **It tells you when something is wrong**: late backups, unreadable files, empty folders, a missing disk.
+- **An API and an MCP server**, so your own programs and AI assistants can follow your backups.
+- **No lock-in.** The backups are standard [restic](https://restic.net) repositories. You can open them without this app.
 
-## How it works
+![The Backups page, with the last backups as boxes on a shelf](docs/backups.jpg)
 
-For each backup the app opens an SSH connection to the server, copies its own restic program to `~/.cache/backup-station`
-and runs it there. The data returns through that same connection to a receiver that only exists during the backup, and that
-can add data but not delete it. After each backup the app checks the repository and rereads 1/52 of it.
+## Documentation
 
-## Security
+| | |
+|---|---|
+| [User guide](docs/guide.md) | Set up, everyday use, alerts, and what each message means |
+| [Getting everything back](docs/recovery.md) | When a server or this device is lost, with or without this app |
+| [Security](docs/security.md) | Where passwords are kept, what a thief could and could not do |
+| [API and MCP](docs/api.md) | For programs and AI assistants |
+| [Development](docs/development.md) | How the code is organised, tests and releases |
 
-- The app holds an SSH key that can sign in to the servers you add. Use a user that can only read what you want to back up,
-  not an administrator and not a member of the `docker` group.
-- The backup passwords are kept in `/data/state.json`, because scheduled backups need them. Keep your own copy elsewhere.
-- The identity of each server is confirmed when you add it, and a different one is refused later.
+## Install
 
-## Run with Docker
+**On Umbrel:** open the App Store, choose **Community App Stores** in the ⋯ menu, add
+`https://github.com/sandman21vs/umbrel-testnet5-app-store`, and install **Backup Station** from it. Umbrel shows the
+password of the app when you open it.
+
+**With Docker:**
 
 ```yaml
 services:
   backup-station:
-    build: .
+    image: ghcr.io/sandman21vs/backup-station:0.2.0
     init: true
+    restart: unless-stopped
     ports: ["3000:3000"]
+    # The same value twice keeps passwords in memory from being written to a swap file
+    mem_limit: 2g
+    memswap_limit: 2g
     volumes:
-      - ./data:/data                # settings, SSH key and backup passwords
+      - ./data:/data                # settings and the SSH key
       - ./repos:/repos              # the backups
-      - ./files:/umbrel-files:ro    # optional: files of this device to back up to a server
+      - ./files:/umbrel-files:ro    # optional: files of this device to copy to a server
 ```
 
-Both `data` and `repos` have to belong to user 1000. The first visit asks for a password, or set it with `PASSWORD`.
+`data` and `repos` have to belong to user 1000: `mkdir data repos && sudo chown 1000:1000 data repos`. The first visit asks
+you to choose a password.
 
-## Tests
-
-`sh test/run.sh` builds the app and uses it against a pretend server, including failures. It needs only Docker.
+| Setting | What it does |
+|---|---|
+| `PASSWORD` | Password of the page. Without it, the first visit asks for one |
+| `APP_URL` | Address of the page, added to the Telegram messages |
+| `PORT` | Port inside the container, 3000 if not set |
 
 ## Limits
 
-Servers have to be 64-bit Linux. Backups run one at a time. The page is in English.
+- Servers have to be 64-bit Linux (x86 or ARM) that you can reach over SSH.
+- Backups run one at a time.
+- The page is in English.
+- Backups at home do not protect against fire or theft of everything. For what you cannot lose, keep a copy elsewhere too.
 
 ## License
 

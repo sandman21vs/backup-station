@@ -16,6 +16,7 @@ RUN apk add --no-cache openssh-client
 COPY --from=restic /out /opt/restic
 RUN ln -s /opt/restic/${TARGETARCH} /usr/local/bin/restic
 COPY --from=rest /usr/bin/rest-server /usr/local/bin/rest-server
+COPY package.json /app/
 COPY src /app/src
 COPY public /app/public
 RUN mkdir -p /data /repos && chown node:node /data /repos
