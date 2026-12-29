@@ -1,0 +1,21 @@
+name: backup-station-test
+services:
+  app:
+    build: ..
+    image: backup-station:test
+    init: true
+    environment: {PASSWORD: "app-password-1"}
+    volumes: ["data:/data", "repos:/repos", "files:/umbrel-files:ro"]
+    ports: ["127.0.0.1:18050:3000"]
+  host:
+    image: alpine:3
+    init: true
+    command: ["sh", "/host.sh"]
+    volumes: ["./host.sh:/host.sh:ro", "srv:/srv", "ctl:/ctl"]
+  tests:
+    image: node:22-alpine
+    profiles: ["tests"]
+    depends_on: [app, host]
+    command: ["node", "/t/e2e.js"]
+    volumes: ["./e2e.js:/t/e2e.js:ro", "srv:/srv", "ctl:/ctl", "repos:/repos", "files:/files", "data:/data"]
+volumes: {data: , repos: , srv: , ctl: , files: }
